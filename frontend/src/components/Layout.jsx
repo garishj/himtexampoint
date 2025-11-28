@@ -39,7 +39,7 @@ function Layout({ children }) {
 
   const links = user.role === 'admin' ? adminLinks : userLinks;
 
-  const NavLinks = () => (
+  const renderNavLinks = () => (
     <nav className="space-y-2">
       {links.map((link) => {
         const Icon = link.icon;
