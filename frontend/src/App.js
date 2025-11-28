@@ -5,7 +5,6 @@ import { Toaster } from './components/ui/sonner';
 
 // Auth
 import Login from './pages/auth/Login';
-import Register from './pages/auth/Register';
 
 // Admin
 import AdminDashboard from './pages/admin/Dashboard';
