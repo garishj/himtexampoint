@@ -95,11 +95,8 @@ function Login({ setUser }) {
                 {loading ? 'Signing in...' : 'Sign in'}
               </Button>
             </form>
-            <div className="mt-4 text-center text-sm">
-              <span className="text-gray-600">Don&apos;t have an account? </span>
-              <Link to="/register" className="text-blue-600 hover:text-blue-700 font-medium" data-testid="register-link">
-                Sign up
-              </Link>
+            <div className="mt-4 text-center text-sm text-gray-500">
+              Contact your administrator for account access
             </div>
           </CardContent>
         </Card>
