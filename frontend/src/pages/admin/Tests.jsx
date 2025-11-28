@@ -4,8 +4,9 @@ import Layout from '../../components/Layout';
 import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
 import { Badge } from '../../components/ui/badge';
-import { Plus, FileText } from 'lucide-react';
+import { Plus, FileText, Trash2 } from 'lucide-react';
 import api from '../../lib/api';
+import { toast } from 'sonner';
 
 function Tests() {
   const navigate = useNavigate();
@@ -24,6 +25,21 @@ function Tests() {
       console.error('Error fetching tests:', error);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleDelete = async (testId, testTitle) => {
+    if (!window.confirm(`Are you sure you want to delete "${testTitle}"? This will also delete all associated attempts and cannot be undone.`)) {
+      return;
+    }
+
+    try {
+      await api.delete(`/tests/${testId}`);
+      toast.success('Test deleted successfully');
+      fetchTests();
+    } catch (error) {
+      console.error('Error deleting test:', error);
+      toast.error('Failed to delete test');
     }
   };
 
