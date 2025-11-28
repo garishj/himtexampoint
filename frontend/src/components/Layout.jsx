@@ -67,7 +67,10 @@ function Layout({ children }) {
     <div className="min-h-screen bg-gray-50">
       {/* Mobile Header */}
       <div className="lg:hidden fixed top-0 left-0 right-0 h-16 bg-white border-b border-gray-200 px-4 flex items-center justify-between z-50">
-        <h1 className="text-xl font-bold text-blue-600">TestMastery</h1>
+        <div className="flex items-center">
+          <img src="/himt-logo.png" alt="HIMT Logo" className="h-8 w-auto mr-2" />
+          <h1 className="text-lg font-bold text-blue-600">HIMT ExamPoint</h1>
+        </div>
         <Sheet>
           <SheetTrigger asChild>
             <Button variant="ghost" size="icon" data-testid="mobile-menu-button">
