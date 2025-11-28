@@ -74,7 +74,7 @@ function App() {
           {/* User Routes */}
           <Route path="/dashboard" element={
             <ProtectedRoute user={user} loading={loading}>
-              {user?.role === 'admin' ? <Navigate to="/admin" /> : <UserDashboard />}
+              {(user?.role === 'admin' || user?.role === 'super_admin') ? <Navigate to="/admin" /> : <UserDashboard />}
             </ProtectedRoute>
           } />
           <Route path="/test/:testId" element={<ProtectedRoute user={user} loading={loading}><TakeTest /></ProtectedRoute>} />
