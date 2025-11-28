@@ -602,9 +602,8 @@ fill_blank,"The largest planet is ____","",Jupiter,"Jupiter is the largest plane
             success, response = self.run_test(
                 "Update User Status",
                 "PUT",
-                f"users/{self.test_user['id']}/status",
+                f"users/{self.test_user['id']}/status?status=suspended",
                 200,
-                data={"status": "suspended"},
                 headers=headers
             )
 
