@@ -285,9 +285,66 @@ async def get_me(current_user: dict = Depends(get_current_user)):
     return current_user
 
 # User Management Routes (Admin only)
+@api_router.post("/users/create")
+async def create_user(user_data: UserCreate, current_user: dict = Depends(require_admin)):
+    # Super admin can create admin and users, admin can only create users
+    if user_data.role == "admin" and current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Only super admin can create admin users")
+    
+    if user_data.role == "super_admin":
+        raise HTTPException(status_code=403, detail="Cannot create super admin")
+    
+    # Check if user exists
+    existing = await db.users.find_one({"email": user_data.email}, {"_id": 0})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    
+    # Create user
+    user = User(
+        name=user_data.name,
+        email=user_data.email,
+        role=user_data.role
+    )
+    
+    user_dict = user.model_dump()
+    user_dict["password"] = hash_password(user_data.password)
+    
+    await db.users.insert_one(user_dict)
+    
+    # Assign tests if provided
+    if user_data.test_ids:
+        for test_id in user_data.test_ids:
+            assignment = await db.test_assignments.find_one({"test_id": test_id})
+            if assignment:
+                await db.test_assignments.update_one(
+                    {"test_id": test_id},
+                    {"$addToSet": {"user_ids": user.id}}
+                )
+            else:
+                await db.test_assignments.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "test_id": test_id,
+                    "user_ids": [user.id],
+                    "assigned_at": datetime.now(timezone.utc).isoformat()
+                })
+    
+    # Create audit log
+    audit = AuditLog(entity="user", action="create", user_id=current_user["id"],
+                     meta={"created_user_id": user.id, "role": user_data.role})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    # TODO: Send email notification
+    # send_email(user_data.email, "Account Created", f"Your password is: {user_data.password}")
+    
+    user_dict.pop("password", None)
+    return {"message": "User created successfully", "user": user_dict}
+
 @api_router.get("/users", response_model=List[User])
-async def get_users(current_user: dict = Depends(require_admin)):
-    users = await db.users.find({}, {"_id": 0, "password": 0}).to_list(1000)
+async def get_users(role: Optional[str] = None, current_user: dict = Depends(require_admin)):
+    query = {}
+    if role:
+        query["role"] = role
+    users = await db.users.find(query, {"_id": 0, "password": 0}).to_list(1000)
     return users
 
 @api_router.put("/users/{user_id}/status")
