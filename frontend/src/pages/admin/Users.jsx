@@ -74,10 +74,42 @@ function Users() {
   return (
     <Layout>
       <div className="max-w-7xl mx-auto">
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold text-gray-900 mb-2" data-testid="users-title">Users</h1>
-          <p className="text-gray-600">Manage platform users</p>
+        <div className="flex items-center justify-between mb-8">
+          <div>
+            <h1 className="text-3xl font-bold text-gray-900 mb-2" data-testid="users-title">Users</h1>
+            <p className="text-gray-600">Manage platform users</p>
+          </div>
+          <Button
+            className="bg-blue-600 hover:bg-blue-700"
+            onClick={() => navigate('/admin/users/create')}
+            data-testid="create-user-button"
+          >
+            <UserPlus className="w-4 h-4 mr-2" />
+            Create User
+          </Button>
         </div>
+
+        <Card className="p-4 mb-4">
+          <div className="flex items-center gap-4">
+            <Label className="font-medium">Filter by Role:</Label>
+            <Select value={roleFilter} onValueChange={setRoleFilter}>
+              <SelectTrigger className="w-48" data-testid="role-filter-select">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Users</SelectItem>
+                <SelectItem value="user">Test Users</SelectItem>
+                <SelectItem value="admin">Administrators</SelectItem>
+                {currentUser.role === 'super_admin' && (
+                  <SelectItem value="super_admin">Super Admins</SelectItem>
+                )}
+              </SelectContent>
+            </Select>
+            <span className="text-sm text-gray-600">
+              Showing {filteredUsers.length} of {users.length} users
+            </span>
+          </div>
+        </Card>
 
         <Card className="overflow-hidden">
           <div className="overflow-x-auto">
