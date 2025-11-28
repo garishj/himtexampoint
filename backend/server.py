@@ -240,31 +240,38 @@ class AuditLog(BaseModel):
 
 # API Routes
 
+# Initialize super admin on startup
+@app.on_event("startup")
+async def create_super_admin():
+    # Check if super admin exists
+    super_admin = await db.users.find_one({"email": "himtexams@himt.com"}, {"_id": 0})
+    if not super_admin:
+        super_admin_user = User(
+            name="HIMT Super Admin",
+            email="himtexams@himt.com",
+            role="super_admin"
+        )
+        user_dict = super_admin_user.model_dump()
+        user_dict["password"] = hash_password("himt1234")
+        await db.users.insert_one(user_dict)
+        logger.info("Super admin created successfully")
+
 # Auth Routes
-@api_router.post("/auth/register")
-async def register(user_data: UserRegister):
-    # Check if user exists
-    existing = await db.users.find_one({"email": user_data.email}, {"_id": 0})
-    if existing:
-        raise HTTPException(status_code=400, detail="Email already registered")
+@api_router.post("/auth/login")
+async def login(credentials: UserLogin):
+    user = await db.users.find_one({"email": credentials.email}, {"_id": 0})
+    if not user or not verify_password(credentials.password, user.get("password", "")):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
     
-    # Create user
-    user = User(
-        name=user_data.name,
-        email=user_data.email,
-        role=user_data.role
-    )
-    
-    user_dict = user.model_dump()
-    user_dict["password"] = hash_password(user_data.password)
-    
-    await db.users.insert_one(user_dict)
+    if user.get("status") != "active":
+        raise HTTPException(status_code=403, detail="Account is suspended")
     
     # Create audit log
-    audit = AuditLog(entity="user", action="register", user_id=user.id)
+    audit = AuditLog(entity="user", action="login", user_id=user["id"])
     await db.audit_logs.insert_one(audit.model_dump())
     
-    token = create_access_token(data={"sub": user.id})
+    token = create_access_token(data={"sub": user["id"]})
+    user.pop("password", None)
     return {"user": user, "token": token}
 
 @api_router.post("/auth/login")
