@@ -6,7 +6,7 @@ import { Label } from '../../components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { toast } from 'sonner';
 import api from '../../lib/api';
-import { Mail, Lock, BookOpen } from 'lucide-react';
+import { Mail, Lock } from 'lucide-react';
 
 function Login({ setUser }) {
   const navigate = useNavigate();
@@ -35,14 +35,16 @@ function Login({ setUser }) {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4" style={{ background: 'linear-gradient(135deg, #0ea5e9 0%, #3b82f6 50%, #6366f1 100%)' }}>
+    <div className="min-h-screen flex items-center justify-center p-4" style={{ background: 'linear-gradient(135deg, #1e40af 0%, #3b82f6 50%, #06b6d4 100%)' }}>
       <div className="w-full max-w-md">
         <div className="text-center mb-8 animate-in">
-          <div className="inline-flex items-center justify-center w-16 h-16 bg-white rounded-full mb-4 shadow-lg">
-            <BookOpen className="w-8 h-8 text-blue-600" />
-          </div>
-          <h1 className="text-4xl font-bold text-white mb-2">TestMastery</h1>
-          <p className="text-blue-100">Your intelligent test platform</p>
+          <img 
+            src="/himt-logo.png" 
+            alt="HIMT Logo" 
+            className="h-24 w-auto mx-auto mb-4"
+          />
+          <h1 className="text-4xl font-bold text-white mb-2">HIMT ExamPoint</h1>
+          <p className="text-blue-100">Secure Examination Platform</p>
         </div>
 
         <Card className="shadow-2xl border-0 animate-in">
