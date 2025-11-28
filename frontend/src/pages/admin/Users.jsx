@@ -1,28 +1,49 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import Layout from '../../components/Layout';
 import { Card } from '../../components/ui/card';
 import { Button } from '../../components/ui/button';
 import { Badge } from '../../components/ui/badge';
-import { Users as UsersIcon } from 'lucide-react';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select';
+import { Users as UsersIcon, UserPlus } from 'lucide-react';
 import api from '../../lib/api';
 import { toast } from 'sonner';
 
 function Users() {
+  const navigate = useNavigate();
   const [users, setUsers] = useState([]);
+  const [filteredUsers, setFilteredUsers] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [roleFilter, setRoleFilter] = useState('all');
+  const currentUser = JSON.parse(localStorage.getItem('user') || '{}');
 
   useEffect(() => {
     fetchUsers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    filterUsers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roleFilter, users]);
 
   const fetchUsers = async () => {
     try {
       const response = await api.get('/users');
       setUsers(response.data);
+      setFilteredUsers(response.data);
     } catch (error) {
       console.error('Error fetching users:', error);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const filterUsers = () => {
+    if (roleFilter === 'all') {
+      setFilteredUsers(users);
+    } else {
+      setFilteredUsers(users.filter(u => u.role === roleFilter));
     }
   };
 
