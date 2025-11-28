@@ -34,6 +34,11 @@ function CreateTest() {
     question_ids: [],
   });
 
+  useEffect(() => {
+    fetchBanks();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const fetchBanks = async () => {
     try {
       const response = await api.get('/question-banks');
