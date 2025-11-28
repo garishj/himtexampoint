@@ -34,6 +34,26 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
+# Email configuration
+conf = ConnectionConfig(
+    MAIL_USERNAME=os.environ.get("MAIL_USERNAME", ""),
+    MAIL_PASSWORD=os.environ.get("MAIL_PASSWORD", ""),
+    MAIL_FROM=os.environ.get("MAIL_FROM", ""),
+    MAIL_PORT=int(os.environ.get("MAIL_PORT", 587)),
+    MAIL_SERVER=os.environ.get("MAIL_SERVER", "smtp.gmail.com"),
+    MAIL_FROM_NAME=os.environ.get("MAIL_FROM_NAME", "HIMT ExamPoint"),
+    MAIL_STARTTLS=os.environ.get("MAIL_STARTTLS", "True") == "True",
+    MAIL_SSL_TLS=os.environ.get("MAIL_SSL_TLS", "False") == "True",
+    USE_CREDENTIALS=True,
+    VALIDATE_CERTS=True,
+    TEMPLATE_FOLDER=Path(__file__).parent / 'templates'
+)
+
+fastmail = FastMail(conf)
+
+# Jinja2 environment for email templates
+jinja_env = Environment(loader=FileSystemLoader(str(ROOT_DIR / 'templates')))
+
 # Create the main app
 app = FastAPI()
 
