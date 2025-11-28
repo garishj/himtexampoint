@@ -4,7 +4,7 @@ import Layout from '../../components/Layout';
 import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
 import { Badge } from '../../components/ui/badge';
-import { Plus, FileText, Trash2 } from 'lucide-react';
+import { Plus, FileText, Trash2, Copy } from 'lucide-react';
 import api from '../../lib/api';
 import { toast } from 'sonner';
 
