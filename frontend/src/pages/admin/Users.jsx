@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Label } from '../../components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../../components/ui/dialog';
 import { Input } from '../../components/ui/input';
-import { Users as UsersIcon, UserPlus, Upload, Download } from 'lucide-react';
+import { Users as UsersIcon, UserPlus, Upload, Download, Trash2 } from 'lucide-react';
 import api from '../../lib/api';
 import { toast } from 'sonner';
 
