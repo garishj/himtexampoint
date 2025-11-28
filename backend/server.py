@@ -1,15 +1,27 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, UploadFile, File, Form, Query
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from pydantic import BaseModel, Field, ConfigDict, EmailStr
+from typing import List, Optional, Dict, Any
 import uuid
-from datetime import datetime, timezone
-
+from datetime import datetime, timezone, timedelta
+import jwt
+from passlib.context import CryptContext
+import pandas as pd
+import io
+import base64
+from reportlab.lib.pagesizes import letter, A4
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib import colors
+from reportlab.lib.units import inch
+import xlsxwriter
+import random
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -19,52 +31,905 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
+# Create the main app
 app = FastAPI()
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+# Security
+security = HTTPBearer()
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+SECRET_KEY = os.environ.get("JWT_SECRET", "your-secret-key-change-in-production")
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
+# Helper functions
+def hash_password(password: str) -> str:
+    return pwd_context.hash(password)
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return pwd_context.verify(plain_password, hashed_password)
+
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.now(timezone.utc) + expires_delta
+    else:
+        expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return encoded_jwt
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        user_id: str = payload.get("sub")
+        if user_id is None:
+            raise HTTPException(status_code=401, detail="Invalid authentication credentials")
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token has expired")
+    except jwt.JWTError:
+        raise HTTPException(status_code=401, detail="Invalid token")
     
+    user = await db.users.find_one({"id": user_id}, {"_id": 0})
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found")
+    return user
+
+async def require_admin(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return current_user
+
+# Models
+class UserRole(str):
+    ADMIN = "admin"
+    USER = "user"
+
+class UserRegister(BaseModel):
+    name: str
+    email: EmailStr
+    password: str
+    role: str = "user"
+
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+class User(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    name: str
+    email: EmailStr
+    role: str
+    status: str = "active"
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class QuestionBankCreate(BaseModel):
+    title: str
+    subject: str
+    tags: List[str] = []
+    description: Optional[str] = None
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
+class QuestionBank(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    title: str
+    subject: str
+    tags: List[str] = []
+    description: Optional[str] = None
+    created_by: str
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    question_count: int = 0
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+class QuestionCreate(BaseModel):
+    bank_id: str
+    question_type: str  # mcq_single, mcq_multiple, true_false, pictorial, match_following, fill_blank, short_answer
+    question_text: str
+    choices: Optional[List[str]] = []
+    correct_answer: Any
+    explanation: Optional[str] = None
+    media_url: Optional[str] = None
+    media_type: Optional[str] = None  # image, audio, video
+    difficulty: str = "medium"  # easy, medium, hard
+    tags: List[str] = []
+    points: int = 1
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+class Question(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    bank_id: str
+    question_type: str
+    question_text: str
+    choices: Optional[List[str]] = []
+    correct_answer: Any
+    explanation: Optional[str] = None
+    media_url: Optional[str] = None
+    media_type: Optional[str] = None
+    difficulty: str
+    tags: List[str]
+    points: int
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+class TestConfig(BaseModel):
+    duration: int  # in minutes
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    negative_marking: float = 0
+    attempts_allowed: int = 1
+    shuffle_questions: bool = False
+    shuffle_choices: bool = False
+    show_results_immediately: bool = False
+    pass_percentage: float = 40.0
+    proctoring_enabled: bool = True
+    tab_switch_limit: int = 3
+    require_fullscreen: bool = True
+
+class TestCreate(BaseModel):
+    title: str
+    description: Optional[str] = None
+    config: TestConfig
+    question_ids: Optional[List[str]] = []  # Explicit question selection
+    random_selection: Optional[Dict[str, Any]] = None  # {bank_id, count, tags, difficulty}
+
+class Test(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    title: str
+    description: Optional[str] = None
+    config: TestConfig
+    question_ids: List[str] = []
+    created_by: str
+    status: str = "draft"  # draft, published, archived
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    total_points: int = 0
+
+class TestAssignment(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    test_id: str
+    user_ids: List[str] = []
+    assigned_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+class AttemptCreate(BaseModel):
+    test_id: str
+
+class Answer(BaseModel):
+    question_id: str
+    answer: Any
+    time_spent: int  # seconds
+
+class SubmitAnswers(BaseModel):
+    attempt_id: str
+    answers: List[Answer]
+
+class ProctoringEvent(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    attempt_id: str
+    event_type: str  # tab_switch, fullscreen_exit, copy_attempt, paste_attempt, context_menu
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    meta: Optional[Dict[str, Any]] = {}
+
+class Attempt(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    test_id: str
+    user_id: str
+    status: str = "in_progress"  # in_progress, completed, terminated
+    start_time: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    end_time: Optional[str] = None
+    score: float = 0
+    percentage: float = 0
+    answers: List[Dict[str, Any]] = []
+    proctoring_violations: int = 0
+    proctoring_events: List[str] = []  # event IDs
+
+class AuditLog(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    entity: str
+    action: str
+    user_id: str
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    meta: Optional[Dict[str, Any]] = {}
+
+# API Routes
+
+# Auth Routes
+@api_router.post("/auth/register")
+async def register(user_data: UserRegister):
+    # Check if user exists
+    existing = await db.users.find_one({"email": user_data.email}, {"_id": 0})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
     
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
+    # Create user
+    user = User(
+        name=user_data.name,
+        email=user_data.email,
+        role=user_data.role
+    )
     
-    return status_checks
+    user_dict = user.model_dump()
+    user_dict["password"] = hash_password(user_data.password)
+    
+    await db.users.insert_one(user_dict)
+    
+    # Create audit log
+    audit = AuditLog(entity="user", action="register", user_id=user.id)
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    token = create_access_token(data={"sub": user.id})
+    return {"user": user, "token": token}
+
+@api_router.post("/auth/login")
+async def login(credentials: UserLogin):
+    user = await db.users.find_one({"email": credentials.email}, {"_id": 0})
+    if not user or not verify_password(credentials.password, user.get("password", "")):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    
+    if user.get("status") != "active":
+        raise HTTPException(status_code=403, detail="Account is suspended")
+    
+    # Create audit log
+    audit = AuditLog(entity="user", action="login", user_id=user["id"])
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    token = create_access_token(data={"sub": user["id"]})
+    user.pop("password", None)
+    return {"user": user, "token": token}
+
+@api_router.get("/auth/me")
+async def get_me(current_user: dict = Depends(get_current_user)):
+    current_user.pop("password", None)
+    return current_user
+
+# User Management Routes (Admin only)
+@api_router.get("/users", response_model=List[User])
+async def get_users(current_user: dict = Depends(require_admin)):
+    users = await db.users.find({}, {"_id": 0, "password": 0}).to_list(1000)
+    return users
+
+@api_router.put("/users/{user_id}/status")
+async def update_user_status(user_id: str, status: str, current_user: dict = Depends(require_admin)):
+    result = await db.users.update_one({"id": user_id}, {"$set": {"status": status}})
+    if result.modified_count == 0:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    audit = AuditLog(entity="user", action="update_status", user_id=current_user["id"],
+                     meta={"target_user": user_id, "status": status})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return {"message": "Status updated successfully"}
+
+# Question Bank Routes
+@api_router.post("/question-banks", response_model=QuestionBank)
+async def create_question_bank(bank_data: QuestionBankCreate, current_user: dict = Depends(require_admin)):
+    bank = QuestionBank(**bank_data.model_dump(), created_by=current_user["id"])
+    await db.question_banks.insert_one(bank.model_dump())
+    
+    audit = AuditLog(entity="question_bank", action="create", user_id=current_user["id"],
+                     meta={"bank_id": bank.id})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return bank
+
+@api_router.get("/question-banks", response_model=List[QuestionBank])
+async def get_question_banks(current_user: dict = Depends(get_current_user)):
+    banks = await db.question_banks.find({}, {"_id": 0}).to_list(1000)
+    return banks
+
+@api_router.get("/question-banks/{bank_id}", response_model=QuestionBank)
+async def get_question_bank(bank_id: str, current_user: dict = Depends(get_current_user)):
+    bank = await db.question_banks.find_one({"id": bank_id}, {"_id": 0})
+    if not bank:
+        raise HTTPException(status_code=404, detail="Question bank not found")
+    return bank
+
+@api_router.delete("/question-banks/{bank_id}")
+async def delete_question_bank(bank_id: str, current_user: dict = Depends(require_admin)):
+    result = await db.question_banks.delete_one({"id": bank_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Question bank not found")
+    
+    # Delete associated questions
+    await db.questions.delete_many({"bank_id": bank_id})
+    
+    audit = AuditLog(entity="question_bank", action="delete", user_id=current_user["id"],
+                     meta={"bank_id": bank_id})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return {"message": "Question bank deleted successfully"}
+
+# Question Routes
+@api_router.post("/questions", response_model=Question)
+async def create_question(question_data: QuestionCreate, current_user: dict = Depends(require_admin)):
+    # Verify bank exists
+    bank = await db.question_banks.find_one({"id": question_data.bank_id})
+    if not bank:
+        raise HTTPException(status_code=404, detail="Question bank not found")
+    
+    question = Question(**question_data.model_dump())
+    await db.questions.insert_one(question.model_dump())
+    
+    # Update bank question count
+    await db.question_banks.update_one(
+        {"id": question_data.bank_id},
+        {"$inc": {"question_count": 1}}
+    )
+    
+    audit = AuditLog(entity="question", action="create", user_id=current_user["id"],
+                     meta={"question_id": question.id, "bank_id": question_data.bank_id})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return question
+
+@api_router.get("/questions/bank/{bank_id}", response_model=List[Question])
+async def get_questions_by_bank(bank_id: str, current_user: dict = Depends(get_current_user)):
+    questions = await db.questions.find({"bank_id": bank_id}, {"_id": 0}).to_list(1000)
+    return questions
+
+@api_router.get("/questions/{question_id}", response_model=Question)
+async def get_question(question_id: str, current_user: dict = Depends(get_current_user)):
+    question = await db.questions.find_one({"id": question_id}, {"_id": 0})
+    if not question:
+        raise HTTPException(status_code=404, detail="Question not found")
+    return question
+
+@api_router.put("/questions/{question_id}", response_model=Question)
+async def update_question(question_id: str, question_data: QuestionCreate, current_user: dict = Depends(require_admin)):
+    result = await db.questions.update_one(
+        {"id": question_id},
+        {"$set": question_data.model_dump()}
+    )
+    if result.modified_count == 0:
+        raise HTTPException(status_code=404, detail="Question not found")
+    
+    audit = AuditLog(entity="question", action="update", user_id=current_user["id"],
+                     meta={"question_id": question_id})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    updated = await db.questions.find_one({"id": question_id}, {"_id": 0})
+    return updated
+
+@api_router.delete("/questions/{question_id}")
+async def delete_question(question_id: str, current_user: dict = Depends(require_admin)):
+    question = await db.questions.find_one({"id": question_id})
+    if not question:
+        raise HTTPException(status_code=404, detail="Question not found")
+    
+    await db.questions.delete_one({"id": question_id})
+    
+    # Update bank question count
+    await db.question_banks.update_one(
+        {"id": question["bank_id"]},
+        {"$inc": {"question_count": -1}}
+    )
+    
+    audit = AuditLog(entity="question", action="delete", user_id=current_user["id"],
+                     meta={"question_id": question_id})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return {"message": "Question deleted successfully"}
+
+@api_router.post("/questions/bulk-upload")
+async def bulk_upload_questions(file: UploadFile = File(...), bank_id: str = Form(...), current_user: dict = Depends(require_admin)):
+    # Verify bank exists
+    bank = await db.question_banks.find_one({"id": bank_id})
+    if not bank:
+        raise HTTPException(status_code=404, detail="Question bank not found")
+    
+    try:
+        contents = await file.read()
+        df = pd.read_csv(io.BytesIO(contents)) if file.filename.endswith('.csv') else pd.read_excel(io.BytesIO(contents))
+        
+        questions_added = 0
+        errors = []
+        
+        for idx, row in df.iterrows():
+            try:
+                question = Question(
+                    bank_id=bank_id,
+                    question_type=row.get('question_type', 'mcq_single'),
+                    question_text=row['question_text'],
+                    choices=str(row.get('choices', '')).split('|') if pd.notna(row.get('choices')) else [],
+                    correct_answer=row['correct_answer'],
+                    explanation=row.get('explanation', ''),
+                    difficulty=row.get('difficulty', 'medium'),
+                    tags=str(row.get('tags', '')).split(',') if pd.notna(row.get('tags')) else [],
+                    points=int(row.get('points', 1))
+                )
+                await db.questions.insert_one(question.model_dump())
+                questions_added += 1
+            except Exception as e:
+                errors.append(f"Row {idx + 2}: {str(e)}")
+        
+        # Update bank question count
+        await db.question_banks.update_one(
+            {"id": bank_id},
+            {"$inc": {"question_count": questions_added}}
+        )
+        
+        audit = AuditLog(entity="question", action="bulk_upload", user_id=current_user["id"],
+                         meta={"bank_id": bank_id, "count": questions_added})
+        await db.audit_logs.insert_one(audit.model_dump())
+        
+        return {
+            "message": f"Successfully uploaded {questions_added} questions",
+            "questions_added": questions_added,
+            "errors": errors
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error processing file: {str(e)}")
+
+# Test Routes
+@api_router.post("/tests", response_model=Test)
+async def create_test(test_data: TestCreate, current_user: dict = Depends(require_admin)):
+    test = Test(**test_data.model_dump(), created_by=current_user["id"])
+    
+    # Handle random selection
+    if test_data.random_selection:
+        rs = test_data.random_selection
+        query = {"bank_id": rs.get("bank_id")}
+        if rs.get("tags"):
+            query["tags"] = {"$in": rs["tags"]}
+        if rs.get("difficulty"):
+            query["difficulty"] = rs["difficulty"]
+        
+        questions = await db.questions.find(query, {"_id": 0}).to_list(1000)
+        random.shuffle(questions)
+        selected = questions[:rs.get("count", 10)]
+        test.question_ids = [q["id"] for q in selected]
+    
+    # Calculate total points
+    if test.question_ids:
+        questions = await db.questions.find({"id": {"$in": test.question_ids}}, {"_id": 0}).to_list(1000)
+        test.total_points = sum(q.get("points", 1) for q in questions)
+    
+    await db.tests.insert_one(test.model_dump())
+    
+    audit = AuditLog(entity="test", action="create", user_id=current_user["id"],
+                     meta={"test_id": test.id})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return test
+
+@api_router.get("/tests", response_model=List[Test])
+async def get_tests(current_user: dict = Depends(get_current_user)):
+    if current_user["role"] == "admin":
+        tests = await db.tests.find({}, {"_id": 0}).to_list(1000)
+    else:
+        # Get assigned tests for user
+        assignments = await db.test_assignments.find(
+            {"user_ids": current_user["id"]},
+            {"_id": 0}
+        ).to_list(1000)
+        test_ids = [a["test_id"] for a in assignments]
+        tests = await db.tests.find({"id": {"$in": test_ids}, "status": "published"}, {"_id": 0}).to_list(1000)
+    return tests
+
+@api_router.get("/tests/{test_id}", response_model=Test)
+async def get_test(test_id: str, current_user: dict = Depends(get_current_user)):
+    test = await db.tests.find_one({"id": test_id}, {"_id": 0})
+    if not test:
+        raise HTTPException(status_code=404, detail="Test not found")
+    return test
+
+@api_router.put("/tests/{test_id}/status")
+async def update_test_status(test_id: str, status: str, current_user: dict = Depends(require_admin)):
+    result = await db.tests.update_one({"id": test_id}, {"$set": {"status": status}})
+    if result.modified_count == 0:
+        raise HTTPException(status_code=404, detail="Test not found")
+    
+    audit = AuditLog(entity="test", action="update_status", user_id=current_user["id"],
+                     meta={"test_id": test_id, "status": status})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return {"message": "Test status updated successfully"}
+
+@api_router.delete("/tests/{test_id}")
+async def delete_test(test_id: str, current_user: dict = Depends(require_admin)):
+    result = await db.tests.delete_one({"id": test_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Test not found")
+    
+    audit = AuditLog(entity="test", action="delete", user_id=current_user["id"],
+                     meta={"test_id": test_id})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return {"message": "Test deleted successfully"}
+
+# Test Assignment Routes
+@api_router.post("/test-assignments")
+async def assign_test(assignment: TestAssignment, current_user: dict = Depends(require_admin)):
+    # Verify test exists
+    test = await db.tests.find_one({"id": assignment.test_id})
+    if not test:
+        raise HTTPException(status_code=404, detail="Test not found")
+    
+    await db.test_assignments.insert_one(assignment.model_dump())
+    
+    audit = AuditLog(entity="test_assignment", action="create", user_id=current_user["id"],
+                     meta={"test_id": assignment.test_id, "user_count": len(assignment.user_ids)})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return {"message": "Test assigned successfully"}
+
+@api_router.get("/test-assignments/test/{test_id}")
+async def get_test_assignments(test_id: str, current_user: dict = Depends(require_admin)):
+    assignments = await db.test_assignments.find({"test_id": test_id}, {"_id": 0}).to_list(1000)
+    return assignments
+
+# Test Attempt Routes
+@api_router.post("/attempts/start")
+async def start_attempt(attempt_data: AttemptCreate, current_user: dict = Depends(get_current_user)):
+    # Check if user is assigned to this test
+    assignment = await db.test_assignments.find_one({
+        "test_id": attempt_data.test_id,
+        "user_ids": current_user["id"]
+    })
+    if not assignment and current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Test not assigned to user")
+    
+    # Check test exists and is published
+    test = await db.tests.find_one({"id": attempt_data.test_id})
+    if not test or test["status"] != "published":
+        raise HTTPException(status_code=404, detail="Test not available")
+    
+    # Check attempts allowed
+    previous_attempts = await db.attempts.count_documents({
+        "test_id": attempt_data.test_id,
+        "user_id": current_user["id"]
+    })
+    
+    if previous_attempts >= test["config"]["attempts_allowed"]:
+        raise HTTPException(status_code=400, detail="Maximum attempts reached")
+    
+    attempt = Attempt(
+        test_id=attempt_data.test_id,
+        user_id=current_user["id"]
+    )
+    
+    await db.attempts.insert_one(attempt.model_dump())
+    
+    audit = AuditLog(entity="attempt", action="start", user_id=current_user["id"],
+                     meta={"test_id": attempt_data.test_id, "attempt_id": attempt.id})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return attempt
+
+@api_router.get("/attempts/{attempt_id}")
+async def get_attempt(attempt_id: str, current_user: dict = Depends(get_current_user)):
+    attempt = await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Attempt not found")
+    
+    # Check if user owns the attempt or is admin
+    if attempt["user_id"] != current_user["id"] and current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    return attempt
+
+@api_router.post("/attempts/submit")
+async def submit_attempt(submission: SubmitAnswers, current_user: dict = Depends(get_current_user)):
+    attempt = await db.attempts.find_one({"id": submission.attempt_id})
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Attempt not found")
+    
+    if attempt["user_id"] != current_user["id"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    if attempt["status"] != "in_progress":
+        raise HTTPException(status_code=400, detail="Attempt already submitted")
+    
+    # Get test and questions
+    test = await db.tests.find_one({"id": attempt["test_id"]})
+    questions = await db.questions.find({"id": {"$in": test["question_ids"]}}, {"_id": 0}).to_list(1000)
+    question_map = {q["id"]: q for q in questions}
+    
+    # Calculate score
+    total_score = 0
+    answers_data = []
+    
+    for answer in submission.answers:
+        question = question_map.get(answer.question_id)
+        if not question:
+            continue
+        
+        is_correct = False
+        
+        if question["question_type"] in ["mcq_single", "true_false"]:
+            is_correct = str(answer.answer).lower() == str(question["correct_answer"]).lower()
+        elif question["question_type"] == "mcq_multiple":
+            is_correct = set(answer.answer) == set(question["correct_answer"])
+        elif question["question_type"] in ["fill_blank", "short_answer"]:
+            is_correct = str(answer.answer).strip().lower() == str(question["correct_answer"]).strip().lower()
+        
+        points_earned = question.get("points", 1) if is_correct else (-test["config"]["negative_marking"] if test["config"]["negative_marking"] > 0 else 0)
+        total_score += points_earned
+        
+        answers_data.append({
+            "question_id": answer.question_id,
+            "answer": answer.answer,
+            "is_correct": is_correct,
+            "points_earned": points_earned,
+            "time_spent": answer.time_spent
+        })
+    
+    # Calculate percentage
+    percentage = (total_score / test["total_points"] * 100) if test["total_points"] > 0 else 0
+    
+    # Update attempt
+    await db.attempts.update_one(
+        {"id": submission.attempt_id},
+        {"$set": {
+            "status": "completed",
+            "end_time": datetime.now(timezone.utc).isoformat(),
+            "score": total_score,
+            "percentage": percentage,
+            "answers": answers_data
+        }}
+    )
+    
+    audit = AuditLog(entity="attempt", action="submit", user_id=current_user["id"],
+                     meta={"attempt_id": submission.attempt_id, "score": total_score})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return {
+        "score": total_score,
+        "percentage": percentage,
+        "total_points": test["total_points"],
+        "passed": percentage >= test["config"]["pass_percentage"]
+    }
+
+@api_router.get("/attempts/test/{test_id}/my-attempts")
+async def get_my_attempts(test_id: str, current_user: dict = Depends(get_current_user)):
+    attempts = await db.attempts.find(
+        {"test_id": test_id, "user_id": current_user["id"]},
+        {"_id": 0}
+    ).to_list(1000)
+    return attempts
+
+@api_router.get("/attempts/test/{test_id}/all-attempts")
+async def get_all_attempts(test_id: str, current_user: dict = Depends(require_admin)):
+    attempts = await db.attempts.find({"test_id": test_id}, {"_id": 0}).to_list(1000)
+    return attempts
+
+# Proctoring Routes
+@api_router.post("/proctoring/event")
+async def log_proctoring_event(event: ProctoringEvent, current_user: dict = Depends(get_current_user)):
+    await db.proctoring_events.insert_one(event.model_dump())
+    
+    # Update attempt violation count
+    attempt = await db.attempts.find_one({"id": event.attempt_id})
+    if attempt:
+        new_count = attempt.get("proctoring_violations", 0) + 1
+        proctoring_events = attempt.get("proctoring_events", [])
+        proctoring_events.append(event.id)
+        
+        await db.attempts.update_one(
+            {"id": event.attempt_id},
+            {"$set": {
+                "proctoring_violations": new_count,
+                "proctoring_events": proctoring_events
+            }}
+        )
+        
+        # Check if should terminate
+        test = await db.tests.find_one({"id": attempt["test_id"]})
+        if test and event.event_type in ["tab_switch", "fullscreen_exit"]:
+            if new_count >= test["config"].get("tab_switch_limit", 3):
+                await db.attempts.update_one(
+                    {"id": event.attempt_id},
+                    {"$set": {"status": "terminated"}}
+                )
+                return {"terminated": True, "message": "Test terminated due to violations"}
+    
+    return {"terminated": False, "violations": new_count}
+
+@api_router.get("/proctoring/events/{attempt_id}")
+async def get_proctoring_events(attempt_id: str, current_user: dict = Depends(require_admin)):
+    events = await db.proctoring_events.find({"attempt_id": attempt_id}, {"_id": 0}).to_list(1000)
+    return events
+
+# Analytics Routes
+@api_router.get("/analytics/test/{test_id}")
+async def get_test_analytics(test_id: str, current_user: dict = Depends(require_admin)):
+    attempts = await db.attempts.find(
+        {"test_id": test_id, "status": "completed"},
+        {"_id": 0}
+    ).to_list(1000)
+    
+    if not attempts:
+        return {
+            "total_attempts": 0,
+            "average_score": 0,
+            "pass_rate": 0,
+            "score_distribution": []
+        }
+    
+    scores = [a["score"] for a in attempts]
+    percentages = [a["percentage"] for a in attempts]
+    
+    test = await db.tests.find_one({"id": test_id})
+    pass_percentage = test["config"]["pass_percentage"] if test else 40
+    passed = sum(1 for p in percentages if p >= pass_percentage)
+    
+    return {
+        "total_attempts": len(attempts),
+        "average_score": sum(scores) / len(scores),
+        "average_percentage": sum(percentages) / len(percentages),
+        "pass_rate": (passed / len(attempts) * 100) if attempts else 0,
+        "highest_score": max(scores),
+        "lowest_score": min(scores),
+        "score_distribution": {
+            "0-25": sum(1 for p in percentages if p < 25),
+            "25-50": sum(1 for p in percentages if 25 <= p < 50),
+            "50-75": sum(1 for p in percentages if 50 <= p < 75),
+            "75-100": sum(1 for p in percentages if p >= 75)
+        }
+    }
+
+# Export Routes
+@api_router.get("/export/test/{test_id}/csv")
+async def export_test_results_csv(test_id: str, current_user: dict = Depends(require_admin)):
+    attempts = await db.attempts.find(
+        {"test_id": test_id, "status": "completed"},
+        {"_id": 0}
+    ).to_list(1000)
+    
+    if not attempts:
+        raise HTTPException(status_code=404, detail="No attempts found")
+    
+    # Get user details
+    user_ids = [a["user_id"] for a in attempts]
+    users = await db.users.find({"id": {"$in": user_ids}}, {"_id": 0, "password": 0}).to_list(1000)
+    user_map = {u["id"]: u for u in users}
+    
+    # Prepare data
+    data = []
+    for attempt in attempts:
+        user = user_map.get(attempt["user_id"], {})
+        data.append({
+            "Name": user.get("name", "N/A"),
+            "Email": user.get("email", "N/A"),
+            "Score": attempt["score"],
+            "Percentage": f"{attempt['percentage']:.2f}%",
+            "Start Time": attempt["start_time"],
+            "End Time": attempt.get("end_time", "N/A"),
+            "Status": attempt["status"],
+            "Violations": attempt.get("proctoring_violations", 0)
+        })
+    
+    df = pd.DataFrame(data)
+    csv_buffer = io.StringIO()
+    df.to_csv(csv_buffer, index=False)
+    csv_data = csv_buffer.getvalue()
+    
+    return {
+        "filename": f"test_{test_id}_results.csv",
+        "data": csv_data
+    }
+
+@api_router.get("/export/test/{test_id}/excel")
+async def export_test_results_excel(test_id: str, current_user: dict = Depends(require_admin)):
+    attempts = await db.attempts.find(
+        {"test_id": test_id, "status": "completed"},
+        {"_id": 0}
+    ).to_list(1000)
+    
+    if not attempts:
+        raise HTTPException(status_code=404, detail="No attempts found")
+    
+    # Get user details
+    user_ids = [a["user_id"] for a in attempts]
+    users = await db.users.find({"id": {"$in": user_ids}}, {"_id": 0, "password": 0}).to_list(1000)
+    user_map = {u["id"]: u for u in users}
+    
+    # Create Excel file
+    output = io.BytesIO()
+    workbook = xlsxwriter.Workbook(output)
+    worksheet = workbook.add_worksheet()
+    
+    # Headers
+    headers = ["Name", "Email", "Score", "Percentage", "Start Time", "End Time", "Status", "Violations"]
+    for col, header in enumerate(headers):
+        worksheet.write(0, col, header)
+    
+    # Data
+    for row, attempt in enumerate(attempts, start=1):
+        user = user_map.get(attempt["user_id"], {})
+        worksheet.write(row, 0, user.get("name", "N/A"))
+        worksheet.write(row, 1, user.get("email", "N/A"))
+        worksheet.write(row, 2, attempt["score"])
+        worksheet.write(row, 3, f"{attempt['percentage']:.2f}%")
+        worksheet.write(row, 4, attempt["start_time"])
+        worksheet.write(row, 5, attempt.get("end_time", "N/A"))
+        worksheet.write(row, 6, attempt["status"])
+        worksheet.write(row, 7, attempt.get("proctoring_violations", 0))
+    
+    workbook.close()
+    output.seek(0)
+    
+    return {
+        "filename": f"test_{test_id}_results.xlsx",
+        "data": base64.b64encode(output.read()).decode()
+    }
+
+@api_router.get("/export/attempt/{attempt_id}/pdf")
+async def export_attempt_report_pdf(attempt_id: str, current_user: dict = Depends(get_current_user)):
+    attempt = await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Attempt not found")
+    
+    # Check access
+    if attempt["user_id"] != current_user["id"] and current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    # Get user and test details
+    user = await db.users.find_one({"id": attempt["user_id"]}, {"_id": 0, "password": 0})
+    test = await db.tests.find_one({"id": attempt["test_id"]}, {"_id": 0})
+    
+    # Create PDF
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=letter)
+    elements = []
+    styles = getSampleStyleSheet()
+    
+    # Title
+    title_style = ParagraphStyle(
+        'CustomTitle',
+        parent=styles['Heading1'],
+        fontSize=24,
+        textColor=colors.HexColor('#1e3a8a'),
+        spaceAfter=30
+    )
+    elements.append(Paragraph("Test Results Report", title_style))
+    elements.append(Spacer(1, 0.2*inch))
+    
+    # User Info
+    elements.append(Paragraph(f"<b>Name:</b> {user.get('name', 'N/A')}", styles['Normal']))
+    elements.append(Paragraph(f"<b>Email:</b> {user.get('email', 'N/A')}", styles['Normal']))
+    elements.append(Paragraph(f"<b>Test:</b> {test.get('title', 'N/A')}", styles['Normal']))
+    elements.append(Spacer(1, 0.3*inch))
+    
+    # Score Info
+    elements.append(Paragraph(f"<b>Score:</b> {attempt['score']} / {test['total_points']}", styles['Heading2']))
+    elements.append(Paragraph(f"<b>Percentage:</b> {attempt['percentage']:.2f}%", styles['Heading2']))
+    elements.append(Paragraph(f"<b>Status:</b> {'Passed' if attempt['percentage'] >= test['config']['pass_percentage'] else 'Failed'}", styles['Heading2']))
+    elements.append(Spacer(1, 0.3*inch))
+    
+    # Timestamps
+    elements.append(Paragraph(f"<b>Start Time:</b> {attempt['start_time']}", styles['Normal']))
+    elements.append(Paragraph(f"<b>End Time:</b> {attempt.get('end_time', 'N/A')}", styles['Normal']))
+    
+    doc.build(elements)
+    buffer.seek(0)
+    
+    return {
+        "filename": f"report_{attempt_id}.pdf",
+        "data": base64.b64encode(buffer.read()).decode()
+    }
+
+# Audit Logs
+@api_router.get("/audit-logs")
+async def get_audit_logs(
+    entity: Optional[str] = None,
+    action: Optional[str] = None,
+    limit: int = 100,
+    current_user: dict = Depends(require_admin)
+):
+    query = {}
+    if entity:
+        query["entity"] = entity
+    if action:
+        query["action"] = action
+    
+    logs = await db.audit_logs.find(query, {"_id": 0}).sort("timestamp", -1).limit(limit).to_list(limit)
+    return logs
 
 # Include the router in the main app
 app.include_router(api_router)
