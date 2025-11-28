@@ -122,33 +122,6 @@ function TakeTest() {
     }
   };
 
-  const handleVisibilityChange = () => {
-    if (document.hidden && test?.config?.proctoring_enabled) {
-      logProctoringEvent('tab_switch');
-    }
-  };
-
-  const handleContextMenu = (e) => {
-    if (test?.config?.proctoring_enabled) {
-      e.preventDefault();
-      logProctoringEvent('context_menu');
-    }
-  };
-
-  const handleCopy = (e) => {
-    if (test?.config?.proctoring_enabled) {
-      e.preventDefault();
-      logProctoringEvent('copy_attempt');
-    }
-  };
-
-  const handlePaste = (e) => {
-    if (test?.config?.proctoring_enabled) {
-      e.preventDefault();
-      logProctoringEvent('paste_attempt');
-    }
-  };
-
   const logProctoringEvent = async (eventType) => {
     try {
       const response = await api.post('/proctoring/event', {
