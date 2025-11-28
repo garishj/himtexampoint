@@ -259,14 +259,26 @@ function Users() {
                       </Badge>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => toggleStatus(user.id, user.status)}
-                        data-testid={`toggle-status-${user.id}`}
-                      >
-                        {user.status === 'active' ? 'Suspend' : 'Activate'}
-                      </Button>
+                      <div className="flex gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => toggleStatus(user.id, user.status)}
+                          data-testid={`toggle-status-${user.id}`}
+                        >
+                          {user.status === 'active' ? 'Suspend' : 'Activate'}
+                        </Button>
+                        {currentUser.role === 'super_admin' && user.role !== 'super_admin' && (
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            onClick={() => handleDelete(user.id, user.name)}
+                            data-testid={`delete-user-${user.id}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
