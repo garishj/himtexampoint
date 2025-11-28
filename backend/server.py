@@ -503,6 +503,21 @@ async def create_question(question_data: QuestionCreate, current_user: dict = De
     
     return question
 
+@api_router.get("/questions/sample-template")
+async def download_sample_template(current_user: dict = Depends(require_admin)):
+    # Create sample CSV content
+    csv_content = """question_type,question_text,choices,correct_answer,explanation,difficulty,tags,points,media_url
+mcq_single,What is 2+2?,2|3|4|5,4,Basic addition,easy,math,1,
+mcq_multiple,Select prime numbers,2|3|4|5,2;3,2 and 3 are prime numbers,medium,math,2,
+true_false,The earth is flat,True|False,False,The earth is round,easy,science,1,
+fill_blank,The capital of France is _____,,Paris,Paris is the capital,easy,geography,1,
+short_answer,What is photosynthesis?,,Process by which plants make food,Open-ended answer,medium,biology,2,"""
+    
+    return {
+        "filename": "question_template.csv",
+        "content": csv_content
+    }
+
 @api_router.get("/questions/bank/{bank_id}", response_model=List[Question])
 async def get_questions_by_bank(bank_id: str, current_user: dict = Depends(get_current_user)):
     questions = await db.questions.find({"bank_id": bank_id}, {"_id": 0}).to_list(1000)
