@@ -45,8 +45,14 @@ function CreateUser() {
     setLoading(true);
 
     try {
-      await api.post('/users/create', formData);
-      toast.success(`${formData.role === 'admin' ? 'Admin' : 'User'} created successfully! Credentials sent via email.`);
+      const response = await api.post('/users/create', formData);
+      
+      if (response.data.email_sent) {
+        toast.success(`${formData.role === 'admin' ? 'Admin' : 'User'} created successfully! Welcome email sent to ${formData.email}`);
+      } else {
+        toast.warning(`${formData.role === 'admin' ? 'Admin' : 'User'} created successfully! Email delivery failed - please share credentials manually.`);
+      }
+      
       navigate('/admin/users');
     } catch (error) {
       console.error('Error creating user:', error);
