@@ -63,6 +63,48 @@ function Users() {
     }
   };
 
+  const handleFileUpload = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    setUploading(true);
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+      const response = await api.post('/users/bulk-upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      toast.success(response.data.message);
+      if (response.data.errors && response.data.errors.length > 0) {
+        console.error('Upload errors:', response.data.errors);
+        toast.warning(`${response.data.errors.length} rows had errors. Check console.`);
+      }
+      setUploadOpen(false);
+      fetchUsers();
+    } catch (error) {
+      console.error('Error uploading users:', error);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const downloadTemplate = async () => {
+    try {
+      const response = await api.get('/users/sample-template');
+      const blob = new Blob([response.data.content], { type: 'text/csv' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = response.data.filename;
+      a.click();
+      toast.success('Template downloaded');
+    } catch (error) {
+      toast.error('Failed to download template');
+      console.error('Download error:', error);
+    }
+  };
+
   if (loading) {
     return (
       <Layout>
