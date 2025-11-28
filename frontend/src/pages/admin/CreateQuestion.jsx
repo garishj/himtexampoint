@@ -23,6 +23,7 @@ function CreateQuestion() {
     correct_answer: '',
     explanation: '',
     media_url: '',
+    media_type: '',
     difficulty: 'medium',
     tags: '',
     points: 1,
