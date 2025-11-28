@@ -24,16 +24,37 @@ function TakeTest() {
 
   useEffect(() => {
     startTest();
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      document.removeEventListener('contextmenu', handleContextMenu);
-      document.removeEventListener('copy', handleCopy);
-      document.removeEventListener('paste', handlePaste);
-    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [testId]);
 
   useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.hidden && test?.config?.proctoring_enabled) {
+        logProctoringEvent('tab_switch');
+      }
+    };
+
+    const handleContextMenu = (e) => {
+      if (test?.config?.proctoring_enabled) {
+        e.preventDefault();
+        logProctoringEvent('context_menu');
+      }
+    };
+
+    const handleCopy = (e) => {
+      if (test?.config?.proctoring_enabled) {
+        e.preventDefault();
+        logProctoringEvent('copy_attempt');
+      }
+    };
+
+    const handlePaste = (e) => {
+      if (test?.config?.proctoring_enabled) {
+        e.preventDefault();
+        logProctoringEvent('paste_attempt');
+      }
+    };
+
     if (test?.config?.proctoring_enabled) {
       document.addEventListener('visibilitychange', handleVisibilityChange);
       document.addEventListener('contextmenu', handleContextMenu);
@@ -44,6 +65,15 @@ function TakeTest() {
         enterFullscreen();
       }
     }
+
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('contextmenu', handleContextMenu);
+      document.removeEventListener('copy', handleCopy);
+      document.removeEventListener('paste', handlePaste);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [test]);
 
   const startTest = async () => {
