@@ -24,6 +24,9 @@ import UserDashboard from './pages/user/Dashboard';
 import TakeTest from './pages/user/TakeTest';
 import TestResults from './pages/user/TestResults';
 
+// Other
+import NotFound from './pages/NotFound';
+
 function App() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
