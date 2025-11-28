@@ -469,6 +469,43 @@ async def delete_question(question_id: str, current_user: dict = Depends(require
     
     return {"message": "Question deleted successfully"}
 
+@api_router.get("/questions/sample-template")
+async def download_sample_template(current_user: dict = Depends(require_admin)):
+    # Create sample CSV content
+    csv_content = """question_type,question_text,choices,correct_answer,explanation,difficulty,tags,points,media_url
+mcq_single,What is 2+2?,2|3|4|5,4,Basic addition,easy,math,1,
+mcq_multiple,Select prime numbers,2|3|4|5,2;3,2 and 3 are prime numbers,medium,math,2,
+true_false,The earth is flat,True|False,False,The earth is round,easy,science,1,
+fill_blank,The capital of France is _____,,Paris,Paris is the capital,easy,geography,1,
+short_answer,What is photosynthesis?,,Process by which plants make food,Open-ended answer,medium,biology,2,"""
+    
+    return {
+        "filename": "question_template.csv",
+        "content": csv_content
+    }
+
+@api_router.post("/upload/image")
+async def upload_image(file: UploadFile = File(...), current_user: dict = Depends(require_admin)):
+    # Validate file type
+    if not file.content_type in ["image/jpeg", "image/png", "image/jpg"]:
+        raise HTTPException(status_code=400, detail="Only JPEG and PNG images are supported")
+    
+    # Read file
+    contents = await file.read()
+    
+    # Save file (in production, upload to S3 or similar)
+    file_path = f"/app/uploads/{uuid.uuid4()}_{file.filename}"
+    import os
+    os.makedirs("/app/uploads", exist_ok=True)
+    
+    with open(file_path, "wb") as f:
+        f.write(contents)
+    
+    # Return public URL (adjust based on your setup)
+    public_url = f"/uploads/{os.path.basename(file_path)}"
+    
+    return {"url": public_url, "filename": file.filename}
+
 @api_router.post("/questions/bulk-upload")
 async def bulk_upload_questions(file: UploadFile = File(...), bank_id: str = Form(...), current_user: dict = Depends(require_admin)):
     # Verify bank exists
