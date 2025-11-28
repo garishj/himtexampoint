@@ -34,10 +34,6 @@ function CreateTest() {
     question_ids: [],
   });
 
-  useEffect(() => {
-    fetchBanks();
-  }, []);
-
   const fetchBanks = async () => {
     try {
       const response = await api.get('/question-banks');
