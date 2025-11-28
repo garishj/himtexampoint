@@ -274,23 +274,6 @@ async def login(credentials: UserLogin):
     user.pop("password", None)
     return {"user": user, "token": token}
 
-@api_router.post("/auth/login")
-async def login(credentials: UserLogin):
-    user = await db.users.find_one({"email": credentials.email}, {"_id": 0})
-    if not user or not verify_password(credentials.password, user.get("password", "")):
-        raise HTTPException(status_code=401, detail="Invalid email or password")
-    
-    if user.get("status") != "active":
-        raise HTTPException(status_code=403, detail="Account is suspended")
-    
-    # Create audit log
-    audit = AuditLog(entity="user", action="login", user_id=user["id"])
-    await db.audit_logs.insert_one(audit.model_dump())
-    
-    token = create_access_token(data={"sub": user["id"]})
-    user.pop("password", None)
-    return {"user": user, "token": token}
-
 @api_router.get("/auth/me")
 async def get_me(current_user: dict = Depends(get_current_user)):
     current_user.pop("password", None)
