@@ -411,11 +411,38 @@ async def create_user(user_data: UserCreate, current_user: dict = Depends(requir
 
 @api_router.get("/users/sample-template")
 async def download_user_template(current_user: dict = Depends(require_admin)):
-    # Create sample CSV content for user bulk upload
-    csv_content = """name,email,password,role,test_ids
-John Doe,john@example.com,John123,user,test_id_1;test_id_2
-Jane Smith,jane@example.com,Jane123,user,test_id_1
-Admin User,admin@example.com,Admin123,admin,"""
+    # Get actual test IDs from database for reference
+    tests = await db.tests.find({"status": "published"}, {"_id": 0, "id": 1, "title": 1}).limit(5).to_list(5)
+    
+    # Create sample CSV content with actual test IDs if available
+    if tests and len(tests) > 0:
+        test_examples = ";".join([test["id"] for test in tests[:2]])
+        test_comments = "\n# Available Test IDs (use these in test_ids column, separate multiple IDs with semicolon):\n"
+        for test in tests:
+            test_comments += f"# {test['id']} - {test['title']}\n"
+        
+        csv_content = f"""name,email,password,role,test_ids
+John Doe,john@example.com,John123,user,{test_examples}
+Jane Smith,jane@example.com,Jane123,user,{tests[0]['id']}
+Admin User,admin@example.com,Admin123,admin,
+{test_comments}
+# Notes:
+# - role can be: user, admin
+# - test_ids is optional (leave empty for admin)
+# - Multiple test IDs should be separated by semicolon (;)
+# - test_ids column is ignored for admin role"""
+    else:
+        csv_content = """name,email,password,role,test_ids
+John Doe,john@example.com,John123,user,
+Jane Smith,jane@example.com,Jane123,user,
+Admin User,admin@example.com,Admin123,admin,
+# Notes:
+# - role can be: user, admin
+# - test_ids column: Enter Test IDs separated by semicolon (;)
+# - To get Test IDs: Go to Tests page, click on a test, copy the ID from URL
+# - Example test_ids: abc123;def456;ghi789
+# - test_ids is optional - leave empty if not assigning tests
+# - test_ids column is ignored for admin role"""
     
     return {
         "filename": "user_template.csv",
