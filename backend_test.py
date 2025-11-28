@@ -45,7 +45,7 @@ class MCQTestPlatformTester:
                 else:
                     response = requests.post(url, json=data, headers=test_headers)
             elif method == 'PUT':
-                response = requests.put(url, json=data, headers=test_headers, params=data if not data else None)
+                response = requests.put(url, json=data, headers=test_headers)
             elif method == 'DELETE':
                 response = requests.delete(url, headers=test_headers)
 
