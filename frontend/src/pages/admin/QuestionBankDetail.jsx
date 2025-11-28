@@ -95,6 +95,27 @@ function QuestionBankDetail() {
               <p className="text-gray-600">{bank?.subject} • {questions.length} questions</p>
             </div>
             <div className="flex gap-3">
+              <Button
+                variant="outline"
+                onClick={async () => {
+                  try {
+                    const response = await api.get('/questions/sample-template');
+                    const blob = new Blob([response.data.content], { type: 'text/csv' });
+                    const url = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = response.data.filename;
+                    a.click();
+                    toast.success('Template downloaded');
+                  } catch (error) {
+                    toast.error('Failed to download template');
+                  }
+                }}
+                data-testid="download-template-button"
+              >
+                <Download className="w-4 h-4 mr-2" />
+                Download Template
+              </Button>
               <Dialog open={uploadOpen} onOpenChange={setUploadOpen}>
                 <Button
                   variant="outline"
