@@ -114,9 +114,26 @@ function Tests() {
                   </div>
                 </div>
                 <p className="text-sm text-gray-600 mb-4">{test.description}</p>
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-gray-500">{test.question_ids?.length || 0} questions</span>
-                  <span className="text-gray-500">{test.config?.duration || 0} mins</span>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-gray-500">{test.question_ids?.length || 0} questions</span>
+                    <span className="text-gray-500">{test.config?.duration || 0} mins</span>
+                  </div>
+                  <div className="flex items-center gap-2 pt-2 border-t border-gray-100">
+                    <span className="text-xs text-gray-400">Test ID:</span>
+                    <code className="text-xs bg-gray-100 px-2 py-1 rounded font-mono text-gray-700 flex-1 truncate">
+                      {test.id}
+                    </code>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2"
+                      onClick={(e) => copyTestId(test.id, e)}
+                      data-testid={`copy-test-id-${test.id}`}
+                    >
+                      <Copy className="w-3 h-3" />
+                    </Button>
+                  </div>
                 </div>
               </div>
             </Card>
