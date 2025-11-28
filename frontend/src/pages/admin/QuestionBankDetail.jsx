@@ -64,6 +64,19 @@ function QuestionBankDetail() {
     }
   };
 
+  const handleDeleteQuestion = async (questionId) => {
+    if (!window.confirm('Are you sure you want to delete this question?')) return;
+    
+    try {
+      await api.delete(`/questions/${questionId}`);
+      toast.success('Question deleted');
+      fetchBankDetails();
+    } catch (error) {
+      console.error('Error deleting question:', error);
+      toast.error('Failed to delete question');
+    }
+  };
+
   if (loading) {
     return (
       <Layout>
