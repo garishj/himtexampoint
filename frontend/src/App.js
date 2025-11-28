@@ -11,6 +11,7 @@ import AdminDashboard from './pages/admin/Dashboard';
 import QuestionBanks from './pages/admin/QuestionBanks';
 import QuestionBankDetail from './pages/admin/QuestionBankDetail';
 import CreateQuestion from './pages/admin/CreateQuestion';
+import GenerateAIQuestions from './pages/admin/GenerateAIQuestions';
 import Tests from './pages/admin/Tests';
 import CreateTest from './pages/admin/CreateTest';
 import CreateUser from './pages/admin/CreateUser';
