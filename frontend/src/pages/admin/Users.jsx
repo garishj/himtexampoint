@@ -18,6 +18,8 @@ function Users() {
   const [filteredUsers, setFilteredUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [roleFilter, setRoleFilter] = useState('all');
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const currentUser = JSON.parse(localStorage.getItem('user') || '{}');
 
   useEffect(() => {
