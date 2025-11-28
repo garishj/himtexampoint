@@ -185,6 +185,37 @@ function CreateQuestion() {
             </div>
 
             <div className="space-y-2">
+              <Label htmlFor="media_url">Question Image/Media (Optional)</Label>
+              <Input
+                id="media_url"
+                type="file"
+                accept="image/jpeg,image/png,image/jpg"
+                data-testid="media-upload-input"
+                onChange={async (e) => {
+                  const file = e.target.files[0];
+                  if (file) {
+                    const formData = new FormData();
+                    formData.append('file', file);
+                    try {
+                      const response = await api.post('/upload/image', formData, {
+                        headers: { 'Content-Type': 'multipart/form-data' }
+                      });
+                      setFormData(prev => ({ ...prev, media_url: response.data.url, media_type: 'image' }));
+                      toast.success('Image uploaded successfully');
+                    } catch (error) {
+                      toast.error('Failed to upload image');
+                    }
+                  }
+                }}
+              />
+              {formData.media_url && (
+                <div className="mt-2">
+                  <img src={formData.media_url} alt="Question media" className="max-w-xs rounded border" />
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
               <Label htmlFor="explanation">Explanation</Label>
               <Textarea
                 id="explanation"
