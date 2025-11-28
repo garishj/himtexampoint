@@ -111,6 +111,36 @@ async def require_super_admin(current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Super admin access required")
     return current_user
 
+# Email helper function
+async def send_welcome_email(name: str, email: str, password: str, role: str):
+    try:
+        # Prepare template data
+        role_display = "Administrator" if role == "admin" else "Super Administrator" if role == "super_admin" else "Test User"
+        login_url = "https://testmastery.preview.emergentagent.com/login"
+        
+        template = jinja_env.get_template('welcome_email.html')
+        html_content = template.render(
+            name=name,
+            email=email,
+            password=password,
+            role_display=role_display,
+            login_url=login_url
+        )
+        
+        message = MessageSchema(
+            subject=f"Welcome to HIMT ExamPoint - Your Account Details",
+            recipients=[email],
+            body=html_content,
+            subtype=MessageType.html
+        )
+        
+        await fastmail.send_message(message)
+        logger.info(f"Welcome email sent to {email}")
+        return True
+    except Exception as e:
+        logger.error(f"Failed to send email to {email}: {str(e)}")
+        return False
+
 # Models
 class UserRole(str):
     SUPER_ADMIN = "super_admin"
