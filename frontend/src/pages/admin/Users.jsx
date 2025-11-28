@@ -156,7 +156,7 @@ function Users() {
                 <Upload className="w-4 h-4 mr-2" />
                 Bulk Upload
               </Button>
-              <DialogContent>
+              <DialogContent className="max-w-2xl">
                 <DialogHeader>
                   <DialogTitle>Bulk Upload Users</DialogTitle>
                 </DialogHeader>
@@ -164,6 +164,17 @@ function Users() {
                   <p className="text-sm text-gray-600">
                     Upload a CSV or Excel file with users. Required columns: name, email, password, role (user/admin), test_ids (semicolon-separated, optional)
                   </p>
+                  
+                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+                    <h4 className="font-semibold text-blue-900 text-sm mb-2">How to get Test IDs:</h4>
+                    <ol className="text-sm text-blue-800 space-y-1 list-decimal list-inside">
+                      <li>Download the template - it includes available Test IDs</li>
+                      <li>Or go to Tests page and click the copy button next to any test</li>
+                      <li>Multiple Test IDs should be separated by semicolon (;)</li>
+                      <li>Example: <code className="bg-white px-2 py-0.5 rounded">abc123;def456;ghi789</code></li>
+                    </ol>
+                  </div>
+                  
                   <div className="space-y-2">
                     <Label htmlFor="user-file">Select File</Label>
                     <Input
