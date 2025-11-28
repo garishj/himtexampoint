@@ -37,7 +37,7 @@ function Layout({ children }) {
     { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
   ];
 
-  const links = user.role === 'admin' ? adminLinks : userLinks;
+  const links = (user.role === 'admin' || user.role === 'super_admin') ? adminLinks : userLinks;
 
   const renderNavLinks = () => (
     <nav className="space-y-2">
