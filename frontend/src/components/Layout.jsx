@@ -110,7 +110,10 @@ function Layout({ children }) {
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block fixed left-0 top-0 bottom-0 w-64 bg-white border-r border-gray-200">
         <div className="p-6">
-          <h2 className="text-2xl font-bold text-blue-600 mb-8">TestMastery</h2>
+          <div className="flex items-center mb-8">
+            <img src="/himt-logo.png" alt="HIMT Logo" className="h-12 w-auto mr-2" />
+            <h2 className="text-xl font-bold text-blue-600">HIMT ExamPoint</h2>
+          </div>
           {renderNavLinks()}
           <div className="mt-8 pt-6 border-t border-gray-200">
             <div className="mb-4">
