@@ -442,6 +442,34 @@ async def update_user_status(user_id: str, status: str, current_user: dict = Dep
     
     return {"message": "Status updated successfully"}
 
+@api_router.delete("/users/{user_id}")
+async def delete_user(user_id: str, current_user: dict = Depends(require_super_admin)):
+    # Prevent deleting super admin
+    user = await db.users.find_one({"id": user_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    if user.get("role") == "super_admin":
+        raise HTTPException(status_code=403, detail="Cannot delete super admin")
+    
+    # Delete user
+    await db.users.delete_one({"id": user_id})
+    
+    # Remove from test assignments
+    await db.test_assignments.update_many(
+        {"user_ids": user_id},
+        {"$pull": {"user_ids": user_id}}
+    )
+    
+    # Delete user's attempts
+    await db.attempts.delete_many({"user_id": user_id})
+    
+    audit = AuditLog(entity="user", action="delete", user_id=current_user["id"],
+                     meta={"deleted_user_id": user_id, "deleted_role": user.get("role")})
+    await db.audit_logs.insert_one(audit.model_dump())
+    
+    return {"message": "User deleted successfully"}
+
 # Question Bank Routes
 @api_router.post("/question-banks", response_model=QuestionBank)
 async def create_question_bank(bank_data: QuestionBankCreate, current_user: dict = Depends(require_admin)):
