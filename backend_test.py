@@ -385,9 +385,8 @@ fill_blank,"The largest planet is ____","",Jupiter,"Jupiter is the largest plane
             success, response = self.run_test(
                 "Publish Test",
                 "PUT",
-                f"tests/{test_id}/status",
+                f"tests/{test_id}/status?status=published",
                 200,
-                data={"status": "published"},
                 headers=headers
             )
         
