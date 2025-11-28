@@ -510,6 +510,94 @@ async def delete_question_bank(bank_id: str, current_user: dict = Depends(requir
     return {"message": "Question bank deleted successfully"}
 
 # Question Routes
+class AIQuestionRequest(BaseModel):
+    bank_id: str
+    topic: str
+    num_questions: int
+    difficulty: str
+
+@api_router.post("/questions/generate-ai")
+async def generate_ai_questions(request: AIQuestionRequest, current_user: dict = Depends(require_admin)):
+    # Verify bank exists
+    bank = await db.question_banks.find_one({"id": request.bank_id})
+    if not bank:
+        raise HTTPException(status_code=404, detail="Question bank not found")
+    
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage
+        
+        # Initialize AI chat
+        api_key = os.environ.get("EMERGENT_LLM_KEY")
+        chat = LlmChat(
+            api_key=api_key,
+            session_id=f"question-gen-{uuid.uuid4()}",
+            system_message="You are an expert educator and question creator. Generate high-quality multiple choice questions based on the given topic."
+        ).with_model("openai", "gpt-4o-mini")
+        
+        # Create prompt
+        prompt = f"""Generate {request.num_questions} multiple choice questions on the topic: {request.topic}
+Difficulty level: {request.difficulty}
+
+Requirements:
+1. Each question should have exactly 4 choices
+2. Mark the correct answer clearly
+3. Provide a brief explanation for each answer
+4. Format as JSON array with this structure:
+[
+  {{
+    "question_text": "Question here?",
+    "choices": ["Choice 1", "Choice 2", "Choice 3", "Choice 4"],
+    "correct_answer": 0,
+    "explanation": "Explanation here"
+  }}
+]
+
+Return ONLY the JSON array, no additional text."""
+        
+        user_message = UserMessage(text=prompt)
+        response = await chat.send_message(user_message)
+        
+        # Parse AI response
+        questions_data = json.loads(response)
+        
+        questions_added = 0
+        created_questions = []
+        
+        for q_data in questions_data:
+            question = Question(
+                bank_id=request.bank_id,
+                question_type="mcq_single",
+                question_text=q_data["question_text"],
+                choices=q_data["choices"],
+                correct_answer=q_data["correct_answer"],
+                explanation=q_data.get("explanation", ""),
+                difficulty=request.difficulty,
+                tags=[request.topic],
+                points=1
+            )
+            await db.questions.insert_one(question.model_dump())
+            created_questions.append(question)
+            questions_added += 1
+        
+        # Update bank question count
+        await db.question_banks.update_one(
+            {"id": request.bank_id},
+            {"$inc": {"question_count": questions_added}}
+        )
+        
+        audit = AuditLog(entity="question", action="ai_generate", user_id=current_user["id"],
+                         meta={"bank_id": request.bank_id, "topic": request.topic, "count": questions_added})
+        await db.audit_logs.insert_one(audit.model_dump())
+        
+        return {
+            "message": f"Successfully generated {questions_added} questions",
+            "questions": created_questions
+        }
+    
+    except Exception as e:
+        logger.error(f"AI generation error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"AI generation failed: {str(e)}")
+
 @api_router.post("/questions", response_model=Question)
 async def create_question(question_data: QuestionCreate, current_user: dict = Depends(require_admin)):
     # Verify bank exists
