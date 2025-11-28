@@ -21,6 +21,7 @@ function QuestionBankDetail() {
 
   useEffect(() => {
     fetchBankDetails();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bankId]);
 
   const fetchBankDetails = async () => {
