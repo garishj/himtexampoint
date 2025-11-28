@@ -95,6 +95,14 @@ function QuestionBankDetail() {
             </div>
             <div className="flex gap-3">
               <Button
+                className="bg-purple-600 hover:bg-purple-700 text-white"
+                onClick={() => navigate('/admin/questions/generate-ai', { state: { bankId } })}
+                data-testid="ai-generate-button"
+              >
+                <Sparkles className="w-4 h-4 mr-2" />
+                AI Generate
+              </Button>
+              <Button
                 variant="outline"
                 onClick={async () => {
                   try {
