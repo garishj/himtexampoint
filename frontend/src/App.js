@@ -68,6 +68,7 @@ function App() {
           <Route path="/admin/tests/create" element={<ProtectedRoute adminOnly user={user} loading={loading}><CreateTest /></ProtectedRoute>} />
           <Route path="/admin/tests/:testId" element={<ProtectedRoute adminOnly user={user} loading={loading}><TestDetail /></ProtectedRoute>} />
           <Route path="/admin/users" element={<ProtectedRoute adminOnly user={user} loading={loading}><Users /></ProtectedRoute>} />
+          <Route path="/admin/users/create" element={<ProtectedRoute adminOnly user={user} loading={loading}><CreateUser /></ProtectedRoute>} />
           <Route path="/admin/analytics" element={<ProtectedRoute adminOnly user={user} loading={loading}><Analytics /></ProtectedRoute>} />
           <Route path="/admin/audit-logs" element={<ProtectedRoute adminOnly user={user} loading={loading}><AuditLogs /></ProtectedRoute>} />
           
