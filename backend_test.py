@@ -476,16 +476,27 @@ fill_blank,"The largest planet is ____","",Jupiter,"Jupiter is the largest plane
                 headers=headers
             )
         
-        # Submit test answers
+        # Submit test answers (get actual question IDs from test)
         if attempt_id:
-            answers_data = {
-                "attempt_id": attempt_id,
-                "answers": [
-                    {"question_id": "dummy_q1", "answer": "1", "time_spent": 30},
-                    {"question_id": "dummy_q2", "answer": ["0", "1"], "time_spent": 45},
-                    {"question_id": "dummy_q3", "answer": "0", "time_spent": 20}
-                ]
-            }
+            # Get test details to get question IDs
+            test_response = requests.get(f"{self.base_url}/api/tests/{test_id}", headers=headers)
+            if test_response.status_code == 200:
+                test_data = test_response.json()
+                question_ids_from_test = test_data.get('question_ids', [])[:3]  # Use first 3
+                
+                answers_data = {
+                    "attempt_id": attempt_id,
+                    "answers": [
+                        {"question_id": question_ids_from_test[0] if len(question_ids_from_test) > 0 else "dummy", "answer": "1", "time_spent": 30},
+                        {"question_id": question_ids_from_test[1] if len(question_ids_from_test) > 1 else "dummy", "answer": ["0", "1"], "time_spent": 45},
+                        {"question_id": question_ids_from_test[2] if len(question_ids_from_test) > 2 else "dummy", "answer": "0", "time_spent": 20}
+                    ]
+                }
+            else:
+                answers_data = {
+                    "attempt_id": attempt_id,
+                    "answers": []
+                }
             
             success, response = self.run_test(
                 "Submit Test Answers",
