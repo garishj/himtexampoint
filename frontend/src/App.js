@@ -80,6 +80,7 @@ function App() {
           <Route path="/results/:attemptId" element={<ProtectedRoute><TestResults /></ProtectedRoute>} />
           
           <Route path="/" element={<Navigate to="/dashboard" />} />
+          <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>
       <Toaster position="top-right" />
