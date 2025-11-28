@@ -339,6 +339,88 @@ async def create_user(user_data: UserCreate, current_user: dict = Depends(requir
     user_dict.pop("password", None)
     return {"message": "User created successfully", "user": user_dict}
 
+@api_router.get("/users/sample-template")
+async def download_user_template(current_user: dict = Depends(require_admin)):
+    # Create sample CSV content for user bulk upload
+    csv_content = """name,email,password,role,test_ids
+John Doe,john@example.com,John123,user,test_id_1;test_id_2
+Jane Smith,jane@example.com,Jane123,user,test_id_1
+Admin User,admin@example.com,Admin123,admin,"""
+    
+    return {
+        "filename": "user_template.csv",
+        "content": csv_content
+    }
+
+@api_router.post("/users/bulk-upload")
+async def bulk_upload_users(file: UploadFile = File(...), current_user: dict = Depends(require_admin)):
+    try:
+        contents = await file.read()
+        df = pd.read_csv(io.BytesIO(contents)) if file.filename.endswith('.csv') else pd.read_excel(io.BytesIO(contents))
+        
+        users_added = 0
+        errors = []
+        
+        for idx, row in df.iterrows():
+            try:
+                # Check if role is admin and user is not super admin
+                if row.get('role') == 'admin' and current_user.get('role') != 'super_admin':
+                    errors.append(f"Row {idx + 2}: Only super admin can create admin users")
+                    continue
+                
+                # Check if user exists
+                existing = await db.users.find_one({"email": row['email']}, {"_id": 0})
+                if existing:
+                    errors.append(f"Row {idx + 2}: Email {row['email']} already exists")
+                    continue
+                
+                # Create user
+                user = User(
+                    name=row['name'],
+                    email=row['email'],
+                    role=row.get('role', 'user')
+                )
+                
+                user_dict = user.model_dump()
+                user_dict["password"] = hash_password(row['password'])
+                
+                await db.users.insert_one(user_dict)
+                
+                # Assign tests if provided
+                if pd.notna(row.get('test_ids')) and row.get('test_ids'):
+                    test_ids = str(row['test_ids']).split(';')
+                    for test_id in test_ids:
+                        test_id = test_id.strip()
+                        assignment = await db.test_assignments.find_one({"test_id": test_id}, {"_id": 0})
+                        if assignment:
+                            await db.test_assignments.update_one(
+                                {"test_id": test_id},
+                                {"$addToSet": {"user_ids": user.id}}
+                            )
+                        else:
+                            await db.test_assignments.insert_one({
+                                "id": str(uuid.uuid4()),
+                                "test_id": test_id,
+                                "user_ids": [user.id],
+                                "assigned_at": datetime.now(timezone.utc).isoformat()
+                            })
+                
+                users_added += 1
+            except Exception as e:
+                errors.append(f"Row {idx + 2}: {str(e)}")
+        
+        audit = AuditLog(entity="user", action="bulk_upload", user_id=current_user["id"],
+                         meta={"count": users_added})
+        await db.audit_logs.insert_one(audit.model_dump())
+        
+        return {
+            "message": f"Successfully uploaded {users_added} users",
+            "users_added": users_added,
+            "errors": errors
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error processing file: {str(e)}")
+
 @api_router.get("/users", response_model=List[User])
 async def get_users(role: Optional[str] = None, current_user: dict = Depends(require_admin)):
     query = {}
