@@ -28,10 +28,6 @@ function CreateQuestion() {
     points: 1,
   });
 
-  useEffect(() => {
-    fetchBanks();
-  }, []);
-
   const fetchBanks = async () => {
     try {
       const response = await api.get('/question-banks');
@@ -40,6 +36,11 @@ function CreateQuestion() {
       console.error('Error fetching banks:', error);
     }
   };
+
+  useEffect(() => {
+    fetchBanks();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
