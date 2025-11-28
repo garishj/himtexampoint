@@ -94,7 +94,7 @@ function Login({ setUser }) {
               </Button>
             </form>
             <div className="mt-4 text-center text-sm">
-              <span className="text-gray-600">Don't have an account? </span>
+              <span className="text-gray-600">Don&apos;t have an account? </span>
               <Link to="/register" className="text-blue-600 hover:text-blue-700 font-medium" data-testid="register-link">
                 Sign up
               </Link>
