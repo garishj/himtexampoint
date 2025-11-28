@@ -13,6 +13,7 @@ import QuestionBankDetail from './pages/admin/QuestionBankDetail';
 import CreateQuestion from './pages/admin/CreateQuestion';
 import Tests from './pages/admin/Tests';
 import CreateTest from './pages/admin/CreateTest';
+import CreateUser from './pages/admin/CreateUser';
 import TestDetail from './pages/admin/TestDetail';
 import Users from './pages/admin/Users';
 import Analytics from './pages/admin/Analytics';
