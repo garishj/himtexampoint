@@ -1,53 +1,86 @@
-import { useEffect } from "react";
-import "@/App.css";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
-import axios from "axios";
+import React, { useState, useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import './App.css';
+import { Toaster } from './components/ui/sonner';
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
-const API = `${BACKEND_URL}/api`;
+// Auth
+import Login from './pages/auth/Login';
+import Register from './pages/auth/Register';
 
-const Home = () => {
-  const helloWorldApi = async () => {
-    try {
-      const response = await axios.get(`${API}/`);
-      console.log(response.data.message);
-    } catch (e) {
-      console.error(e, `errored out requesting / api`);
-    }
-  };
+// Admin
+import AdminDashboard from './pages/admin/Dashboard';
+import QuestionBanks from './pages/admin/QuestionBanks';
+import QuestionBankDetail from './pages/admin/QuestionBankDetail';
+import CreateQuestion from './pages/admin/CreateQuestion';
+import Tests from './pages/admin/Tests';
+import CreateTest from './pages/admin/CreateTest';
+import TestDetail from './pages/admin/TestDetail';
+import Users from './pages/admin/Users';
+import Analytics from './pages/admin/Analytics';
+import AuditLogs from './pages/admin/AuditLogs';
 
-  useEffect(() => {
-    helloWorldApi();
-  }, []);
-
-  return (
-    <div>
-      <header className="App-header">
-        <a
-          className="App-link"
-          href="https://emergent.sh"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <img src="https://avatars.githubusercontent.com/in/1201222?s=120&u=2686cf91179bbafbc7a71bfbc43004cf9ae1acea&v=4" />
-        </a>
-        <p className="mt-5">Building something incredible ~!</p>
-      </header>
-    </div>
-  );
-};
+// User
+import UserDashboard from './pages/user/Dashboard';
+import TakeTest from './pages/user/TakeTest';
+import TestResults from './pages/user/TestResults';
 
 function App() {
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    const userData = localStorage.getItem('user');
+    if (token && userData) {
+      setUser(JSON.parse(userData));
+    }
+    setLoading(false);
+  }, []);
+
+  const ProtectedRoute = ({ children, adminOnly = false }) => {
+    if (loading) return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
+    if (!user) return <Navigate to="/login" />;
+    if (adminOnly && user.role !== 'admin') return <Navigate to="/dashboard" />;
+    return children;
+  };
+
+  if (loading) {
+    return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
+  }
+
   return (
-    <div className="App">
+    <>
       <BrowserRouter>
         <Routes>
-          <Route path="/" element={<Home />}>
-            <Route index element={<Home />} />
-          </Route>
+          <Route path="/login" element={user ? <Navigate to="/dashboard" /> : <Login setUser={setUser} />} />
+          <Route path="/register" element={user ? <Navigate to="/dashboard" /> : <Register setUser={setUser} />} />
+          
+          {/* Admin Routes */}
+          <Route path="/admin" element={<ProtectedRoute adminOnly><AdminDashboard /></ProtectedRoute>} />
+          <Route path="/admin/question-banks" element={<ProtectedRoute adminOnly><QuestionBanks /></ProtectedRoute>} />
+          <Route path="/admin/question-banks/:bankId" element={<ProtectedRoute adminOnly><QuestionBankDetail /></ProtectedRoute>} />
+          <Route path="/admin/questions/create" element={<ProtectedRoute adminOnly><CreateQuestion /></ProtectedRoute>} />
+          <Route path="/admin/tests" element={<ProtectedRoute adminOnly><Tests /></ProtectedRoute>} />
+          <Route path="/admin/tests/create" element={<ProtectedRoute adminOnly><CreateTest /></ProtectedRoute>} />
+          <Route path="/admin/tests/:testId" element={<ProtectedRoute adminOnly><TestDetail /></ProtectedRoute>} />
+          <Route path="/admin/users" element={<ProtectedRoute adminOnly><Users /></ProtectedRoute>} />
+          <Route path="/admin/analytics" element={<ProtectedRoute adminOnly><Analytics /></ProtectedRoute>} />
+          <Route path="/admin/audit-logs" element={<ProtectedRoute adminOnly><AuditLogs /></ProtectedRoute>} />
+          
+          {/* User Routes */}
+          <Route path="/dashboard" element={
+            <ProtectedRoute>
+              {user?.role === 'admin' ? <Navigate to="/admin" /> : <UserDashboard />}
+            </ProtectedRoute>
+          } />
+          <Route path="/test/:testId" element={<ProtectedRoute><TakeTest /></ProtectedRoute>} />
+          <Route path="/results/:attemptId" element={<ProtectedRoute><TestResults /></ProtectedRoute>} />
+          
+          <Route path="/" element={<Navigate to="/dashboard" />} />
         </Routes>
       </BrowserRouter>
-    </div>
+      <Toaster position="top-right" />
+    </>
   );
 }
 
