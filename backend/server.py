@@ -386,11 +386,28 @@ async def create_user(user_data: UserCreate, current_user: dict = Depends(requir
                      meta={"created_user_id": user.id, "role": user_data.role})
     await db.audit_logs.insert_one(audit.model_dump())
     
-    # TODO: Send email notification
-    # send_email(user_data.email, "Account Created", f"Your password is: {user_data.password}")
+    # Send welcome email with credentials
+    email_sent = await send_welcome_email(
+        name=user_data.name,
+        email=user_data.email,
+        password=user_data.password,
+        role=user_data.role
+    )
     
     user_dict.pop("password", None)
-    return {"message": "User created successfully", "user": user_dict}
+    
+    if email_sent:
+        return {
+            "message": "User created successfully and welcome email sent",
+            "user": user_dict,
+            "email_sent": True
+        }
+    else:
+        return {
+            "message": "User created successfully but email delivery failed. Please check email configuration.",
+            "user": user_dict,
+            "email_sent": False
+        }
 
 @api_router.get("/users/sample-template")
 async def download_user_template(current_user: dict = Depends(require_admin)):
