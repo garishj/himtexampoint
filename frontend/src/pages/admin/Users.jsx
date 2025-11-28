@@ -123,14 +123,56 @@ function Users() {
             <h1 className="text-3xl font-bold text-gray-900 mb-2" data-testid="users-title">Users</h1>
             <p className="text-gray-600">Manage platform users</p>
           </div>
-          <Button
-            className="bg-blue-600 hover:bg-blue-700"
-            onClick={() => navigate('/admin/users/create')}
-            data-testid="create-user-button"
-          >
-            <UserPlus className="w-4 h-4 mr-2" />
-            Create User
-          </Button>
+          <div className="flex gap-3">
+            <Button
+              variant="outline"
+              onClick={downloadTemplate}
+              data-testid="download-user-template-button"
+            >
+              <Download className="w-4 h-4 mr-2" />
+              Download Template
+            </Button>
+            <Dialog open={uploadOpen} onOpenChange={setUploadOpen}>
+              <Button
+                variant="outline"
+                onClick={() => setUploadOpen(true)}
+                data-testid="bulk-upload-users-button"
+              >
+                <Upload className="w-4 h-4 mr-2" />
+                Bulk Upload
+              </Button>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Bulk Upload Users</DialogTitle>
+                </DialogHeader>
+                <div className="space-y-4">
+                  <p className="text-sm text-gray-600">
+                    Upload a CSV or Excel file with users. Required columns: name, email, password, role (user/admin), test_ids (semicolon-separated, optional)
+                  </p>
+                  <div className="space-y-2">
+                    <Label htmlFor="user-file">Select File</Label>
+                    <Input
+                      id="user-file"
+                      type="file"
+                      accept=".csv,.xlsx"
+                      onChange={handleFileUpload}
+                      disabled={uploading}
+                      data-testid="bulk-upload-user-input"
+                    />
+                  </div>
+                  {uploading && <p className="text-sm text-gray-500">Uploading...</p>}
+                </div>
+              </DialogContent>
+            </Dialog>
+            <Button
+              className="bg-blue-600 hover:bg-blue-700"
+              onClick={() => navigate('/admin/users/create')}
+              data-testid="create-user-button"
+            >
+              <UserPlus className="w-4 h-4 mr-2" />
+              Create User
+            </Button>
+          </div>
         </div>
 
         <Card className="p-4 mb-4">
