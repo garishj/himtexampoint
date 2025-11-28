@@ -43,6 +43,12 @@ function Tests() {
     }
   };
 
+  const copyTestId = (testId, e) => {
+    e.stopPropagation();
+    navigator.clipboard.writeText(testId);
+    toast.success('Test ID copied to clipboard!');
+  };
+
   if (loading) {
     return (
       <Layout>
