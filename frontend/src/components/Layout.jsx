@@ -77,7 +77,7 @@ function Layout({ children }) {
           <SheetContent side="left" className="w-64 p-0">
             <div className="p-6">
               <h2 className="text-2xl font-bold text-blue-600 mb-6">TestMastery</h2>
-              <NavLinks />
+              {renderNavLinks()}
               <div className="mt-6 pt-6 border-t border-gray-200">
                 <div className="mb-4">
                   <p className="font-medium text-gray-900">{user.name}</p>
