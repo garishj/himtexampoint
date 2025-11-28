@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import Layout from '../../components/Layout';
 import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
-import { Plus, Upload, ArrowLeft } from 'lucide-react';
+import { Plus, Upload, ArrowLeft, Download } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '../../lib/api';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../../components/ui/dialog';
