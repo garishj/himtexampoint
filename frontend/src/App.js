@@ -31,7 +31,7 @@ import NotFound from './pages/NotFound';
 const ProtectedRoute = ({ children, adminOnly = false, user, loading }) => {
   if (loading) return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
   if (!user) return <Navigate to="/login" />;
-  if (adminOnly && user.role !== 'admin') return <Navigate to="/dashboard" />;
+  if (adminOnly && user.role !== 'admin' && user.role !== 'super_admin') return <Navigate to="/dashboard" />;
   return children;
 };
 
