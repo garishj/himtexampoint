@@ -211,6 +211,18 @@ function CreateTest() {
               </div>
               <div className="flex items-center space-x-2">
                 <Checkbox
+                  id="show_results_immediately"
+                  data-testid="show-results-checkbox"
+                  checked={formData.config.show_results_immediately}
+                  onCheckedChange={(checked) => setFormData({
+                    ...formData,
+                    config: { ...formData.config, show_results_immediately: checked }
+                  })}
+                />
+                <Label htmlFor="show_results_immediately" className="cursor-pointer font-medium">Show Results to Users After Submission</Label>
+              </div>
+              <div className="flex items-center space-x-2">
+                <Checkbox
                   id="proctoring_enabled"
                   data-testid="proctoring-enabled-checkbox"
                   checked={formData.config.proctoring_enabled}
