@@ -85,14 +85,16 @@ async def require_admin(current_user: dict = Depends(get_current_user)):
 
 # Models
 class UserRole(str):
+    SUPER_ADMIN = "super_admin"
     ADMIN = "admin"
     USER = "user"
 
-class UserRegister(BaseModel):
+class UserCreate(BaseModel):
     name: str
     email: EmailStr
     password: str
     role: str = "user"
+    test_ids: Optional[List[str]] = []
 
 class UserLogin(BaseModel):
     email: EmailStr
