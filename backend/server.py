@@ -826,6 +826,12 @@ async def delete_test(test_id: str, current_user: dict = Depends(require_admin))
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Test not found")
     
+    # Delete all associated attempts
+    await db.attempts.delete_many({"test_id": test_id})
+    
+    # Delete all test assignments
+    await db.test_assignments.delete_many({"test_id": test_id})
+    
     audit = AuditLog(entity="test", action="delete", user_id=current_user["id"],
                      meta={"test_id": test_id})
     await db.audit_logs.insert_one(audit.model_dump())
