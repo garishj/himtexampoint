@@ -57,7 +57,6 @@ function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={user ? <Navigate to="/dashboard" /> : <Login setUser={setUser} />} />
-          <Route path="/register" element={user ? <Navigate to="/dashboard" /> : <Register setUser={setUser} />} />
           
           {/* Admin Routes */}
           <Route path="/admin" element={<ProtectedRoute adminOnly user={user} loading={loading}><AdminDashboard /></ProtectedRoute>} />
