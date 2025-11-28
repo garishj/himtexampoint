@@ -27,6 +27,14 @@ import TestResults from './pages/user/TestResults';
 // Other
 import NotFound from './pages/NotFound';
 
+// Protected Route Component
+const ProtectedRoute = ({ children, adminOnly = false, user, loading }) => {
+  if (loading) return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
+  if (!user) return <Navigate to="/login" />;
+  if (adminOnly && user.role !== 'admin') return <Navigate to="/dashboard" />;
+  return children;
+};
+
 function App() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -34,18 +42,10 @@ function App() {
   useEffect(() => {
     const token = localStorage.getItem('token');
     const userData = localStorage.getItem('user');
-    if (token && userData) {
-      setUser(JSON.parse(userData));
-    }
+    const initialUser = token && userData ? JSON.parse(userData) : null;
+    setUser(initialUser);
     setLoading(false);
   }, []);
-
-  const ProtectedRoute = ({ children, adminOnly = false }) => {
-    if (loading) return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
-    if (!user) return <Navigate to="/login" />;
-    if (adminOnly && user.role !== 'admin') return <Navigate to="/dashboard" />;
-    return children;
-  };
 
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
