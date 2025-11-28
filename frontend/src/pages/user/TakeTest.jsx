@@ -24,7 +24,6 @@ function TakeTest() {
 
   useEffect(() => {
     startTest();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [testId]);
 
   useEffect(() => {
@@ -73,7 +72,6 @@ function TakeTest() {
       document.removeEventListener('copy', handleCopy);
       document.removeEventListener('paste', handlePaste);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [test]);
 
   const startTest = async () => {

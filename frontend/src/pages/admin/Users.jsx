@@ -20,12 +20,10 @@ function Users() {
 
   useEffect(() => {
     fetchUsers();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     filterUsers();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roleFilter, users]);
 
   const fetchUsers = async () => {

@@ -44,7 +44,6 @@ function App() {
     const token = localStorage.getItem('token');
     const userData = localStorage.getItem('user');
     const initialUser = token && userData ? JSON.parse(userData) : null;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setUser(initialUser);
     setLoading(false);
   }, []);

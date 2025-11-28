@@ -18,7 +18,6 @@ function TestResults() {
 
   useEffect(() => {
     fetchResults();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attemptId]);
 
   const fetchResults = async () => {

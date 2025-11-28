@@ -29,7 +29,6 @@ function CreateUser() {
     if (formData.role === 'user') {
       fetchTests();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formData.role]);
 
   const fetchTests = async () => {

@@ -23,7 +23,6 @@ function TestDetail() {
   useEffect(() => {
     fetchTestDetails();
     fetchUsers();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [testId]);
 
   const fetchTestDetails = async () => {

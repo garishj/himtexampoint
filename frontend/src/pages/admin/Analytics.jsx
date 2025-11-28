@@ -15,7 +15,6 @@ function Analytics() {
 
   useEffect(() => {
     fetchTests();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const fetchTests = async () => {
