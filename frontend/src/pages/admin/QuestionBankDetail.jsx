@@ -183,8 +183,17 @@ function QuestionBankDetail() {
 
         <div className="space-y-4">
           {questions.map((q, index) => (
-            <Card key={q.id} className="p-6" data-testid={`question-card-${index}`}>
-              <div className="flex items-start justify-between">
+            <Card key={q.id} className="p-6 relative" data-testid={`question-card-${index}`}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="absolute top-4 right-4 text-red-500 hover:text-red-700 hover:bg-red-50"
+                onClick={() => handleDeleteQuestion(q.id)}
+                data-testid={`delete-question-${index}`}
+              >
+                <Trash2 className="w-4 h-4" />
+              </Button>
+              <div className="flex items-start justify-between pr-12">
                 <div className="flex-1">
                   <div className="flex items-center gap-2 mb-2">
                     <span className="text-sm font-medium text-gray-500">Q{index + 1}</span>
