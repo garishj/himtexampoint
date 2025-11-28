@@ -314,7 +314,7 @@ async def create_user(user_data: UserCreate, current_user: dict = Depends(requir
     # Assign tests if provided
     if user_data.test_ids:
         for test_id in user_data.test_ids:
-            assignment = await db.test_assignments.find_one({"test_id": test_id})
+            assignment = await db.test_assignments.find_one({"test_id": test_id}, {"_id": 0})
             if assignment:
                 await db.test_assignments.update_one(
                     {"test_id": test_id},
