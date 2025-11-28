@@ -64,6 +64,7 @@ function App() {
           <Route path="/admin/question-banks" element={<ProtectedRoute adminOnly user={user} loading={loading}><QuestionBanks /></ProtectedRoute>} />
           <Route path="/admin/question-banks/:bankId" element={<ProtectedRoute adminOnly user={user} loading={loading}><QuestionBankDetail /></ProtectedRoute>} />
           <Route path="/admin/questions/create" element={<ProtectedRoute adminOnly user={user} loading={loading}><CreateQuestion /></ProtectedRoute>} />
+          <Route path="/admin/questions/generate-ai" element={<ProtectedRoute adminOnly user={user} loading={loading}><GenerateAIQuestions /></ProtectedRoute>} />
           <Route path="/admin/tests" element={<ProtectedRoute adminOnly user={user} loading={loading}><Tests /></ProtectedRoute>} />
           <Route path="/admin/tests/create" element={<ProtectedRoute adminOnly user={user} loading={loading}><CreateTest /></ProtectedRoute>} />
           <Route path="/admin/tests/:testId" element={<ProtectedRoute adminOnly user={user} loading={loading}><TestDetail /></ProtectedRoute>} />
