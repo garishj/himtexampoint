@@ -59,25 +59,25 @@ function App() {
           <Route path="/register" element={user ? <Navigate to="/dashboard" /> : <Register setUser={setUser} />} />
           
           {/* Admin Routes */}
-          <Route path="/admin" element={<ProtectedRoute adminOnly><AdminDashboard /></ProtectedRoute>} />
-          <Route path="/admin/question-banks" element={<ProtectedRoute adminOnly><QuestionBanks /></ProtectedRoute>} />
-          <Route path="/admin/question-banks/:bankId" element={<ProtectedRoute adminOnly><QuestionBankDetail /></ProtectedRoute>} />
-          <Route path="/admin/questions/create" element={<ProtectedRoute adminOnly><CreateQuestion /></ProtectedRoute>} />
-          <Route path="/admin/tests" element={<ProtectedRoute adminOnly><Tests /></ProtectedRoute>} />
-          <Route path="/admin/tests/create" element={<ProtectedRoute adminOnly><CreateTest /></ProtectedRoute>} />
-          <Route path="/admin/tests/:testId" element={<ProtectedRoute adminOnly><TestDetail /></ProtectedRoute>} />
-          <Route path="/admin/users" element={<ProtectedRoute adminOnly><Users /></ProtectedRoute>} />
-          <Route path="/admin/analytics" element={<ProtectedRoute adminOnly><Analytics /></ProtectedRoute>} />
-          <Route path="/admin/audit-logs" element={<ProtectedRoute adminOnly><AuditLogs /></ProtectedRoute>} />
+          <Route path="/admin" element={<ProtectedRoute adminOnly user={user} loading={loading}><AdminDashboard /></ProtectedRoute>} />
+          <Route path="/admin/question-banks" element={<ProtectedRoute adminOnly user={user} loading={loading}><QuestionBanks /></ProtectedRoute>} />
+          <Route path="/admin/question-banks/:bankId" element={<ProtectedRoute adminOnly user={user} loading={loading}><QuestionBankDetail /></ProtectedRoute>} />
+          <Route path="/admin/questions/create" element={<ProtectedRoute adminOnly user={user} loading={loading}><CreateQuestion /></ProtectedRoute>} />
+          <Route path="/admin/tests" element={<ProtectedRoute adminOnly user={user} loading={loading}><Tests /></ProtectedRoute>} />
+          <Route path="/admin/tests/create" element={<ProtectedRoute adminOnly user={user} loading={loading}><CreateTest /></ProtectedRoute>} />
+          <Route path="/admin/tests/:testId" element={<ProtectedRoute adminOnly user={user} loading={loading}><TestDetail /></ProtectedRoute>} />
+          <Route path="/admin/users" element={<ProtectedRoute adminOnly user={user} loading={loading}><Users /></ProtectedRoute>} />
+          <Route path="/admin/analytics" element={<ProtectedRoute adminOnly user={user} loading={loading}><Analytics /></ProtectedRoute>} />
+          <Route path="/admin/audit-logs" element={<ProtectedRoute adminOnly user={user} loading={loading}><AuditLogs /></ProtectedRoute>} />
           
           {/* User Routes */}
           <Route path="/dashboard" element={
-            <ProtectedRoute>
+            <ProtectedRoute user={user} loading={loading}>
               {user?.role === 'admin' ? <Navigate to="/admin" /> : <UserDashboard />}
             </ProtectedRoute>
           } />
-          <Route path="/test/:testId" element={<ProtectedRoute><TakeTest /></ProtectedRoute>} />
-          <Route path="/results/:attemptId" element={<ProtectedRoute><TestResults /></ProtectedRoute>} />
+          <Route path="/test/:testId" element={<ProtectedRoute user={user} loading={loading}><TakeTest /></ProtectedRoute>} />
+          <Route path="/results/:attemptId" element={<ProtectedRoute user={user} loading={loading}><TestResults /></ProtectedRoute>} />
           
           <Route path="/" element={<Navigate to="/dashboard" />} />
           <Route path="*" element={<NotFound />} />
