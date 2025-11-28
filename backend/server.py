@@ -456,6 +456,14 @@ async def bulk_upload_users(file: UploadFile = File(...), current_user: dict = D
                 
                 await db.users.insert_one(user_dict)
                 
+                # Send welcome email
+                await send_welcome_email(
+                    name=row['name'],
+                    email=row['email'],
+                    password=row['password'],
+                    role=row.get('role', 'user')
+                )
+                
                 # Assign tests if provided
                 if pd.notna(row.get('test_ids')) and row.get('test_ids'):
                     test_ids = str(row['test_ids']).split(';')
