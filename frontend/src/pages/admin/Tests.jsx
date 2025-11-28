@@ -75,27 +75,43 @@ function Tests() {
           {tests.map((test) => (
             <Card
               key={test.id}
-              className="p-6 card-hover cursor-pointer"
-              onClick={() => navigate(`/admin/tests/${test.id}`)}
+              className="p-6 card-hover relative"
               data-testid={`test-card-${test.id}`}
             >
-              <div className="flex items-start justify-between mb-4">
-                <div className="flex items-center">
-                  <div className="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center mr-4">
-                    <FileText className="w-6 h-6 text-green-600" />
-                  </div>
-                  <div>
-                    <h3 className="font-semibold text-lg text-gray-900">{test.title}</h3>
-                    <Badge variant={test.status === 'published' ? 'success' : 'secondary'}>
-                      {test.status}
-                    </Badge>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="absolute top-4 right-4 text-red-500 hover:text-red-700 hover:bg-red-50"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDelete(test.id, test.title);
+                }}
+                data-testid={`delete-test-${test.id}`}
+              >
+                <Trash2 className="w-4 h-4" />
+              </Button>
+              <div 
+                className="cursor-pointer"
+                onClick={() => navigate(`/admin/tests/${test.id}`)}
+              >
+                <div className="flex items-start justify-between mb-4">
+                  <div className="flex items-center">
+                    <div className="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center mr-4">
+                      <FileText className="w-6 h-6 text-green-600" />
+                    </div>
+                    <div>
+                      <h3 className="font-semibold text-lg text-gray-900">{test.title}</h3>
+                      <Badge variant={test.status === 'published' ? 'success' : 'secondary'}>
+                        {test.status}
+                      </Badge>
+                    </div>
                   </div>
                 </div>
-              </div>
-              <p className="text-sm text-gray-600 mb-4">{test.description}</p>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-gray-500">{test.question_ids?.length || 0} questions</span>
-                <span className="text-gray-500">{test.config?.duration || 0} mins</span>
+                <p className="text-sm text-gray-600 mb-4">{test.description}</p>
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-gray-500">{test.question_ids?.length || 0} questions</span>
+                  <span className="text-gray-500">{test.config?.duration || 0} mins</span>
+                </div>
               </div>
             </Card>
           ))}
