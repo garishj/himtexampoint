@@ -135,7 +135,10 @@ export default function LiveTest() {
         toast.error("Webcam was disconnected — this has been flagged.", { duration: 8000 });
       };
       camStreamRef.current = cam;
-      if (camVideoRef.current) { camVideoRef.current.srcObject = cam; camVideoRef.current.play(); }
+      // Defer srcObject assignment to an effect — the <video> element is
+      // rendered only after we leave the "ready" phase, so camVideoRef.current
+      // is null here on first invocation. The effect below handles both the
+      // initial render and any remounts.
 
       // Virtual camera heuristic — gated
       if (on("virtual_camera_detection")) {
@@ -312,6 +315,23 @@ export default function LiveTest() {
   // Keep phase in ref for handlers inside closures
   const phaseRef = useRef(phase);
   useEffect(() => { phaseRef.current = phase; }, [phase]);
+
+  // Attach webcam stream to the mini-preview <video> element whenever both
+  // the ref (rendered only after leaving the "ready" phase) and the stream
+  // become available. Without this effect, the preview stays black because
+  // the ref is null at the moment getUserMedia resolves.
+  useEffect(() => {
+    if (phase === "loading" || phase === "ready") return;
+    if (camVideoRef.current && camStreamRef.current) {
+      try {
+        if (camVideoRef.current.srcObject !== camStreamRef.current) {
+          camVideoRef.current.srcObject = camStreamRef.current;
+        }
+        const p = camVideoRef.current.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (e) { /* noop */ }
+    }
+  }, [phase]);
 
   const beginRecordingAnswer = () => {
     if (phaseRef.current !== "listening") return;
@@ -513,7 +533,7 @@ export default function LiveTest() {
 
       {/* Mini webcam preview */}
       <div className="fixed top-20 right-6 z-30 w-44 h-28 bg-black rounded-sm border border-slate-200 overflow-hidden shadow-lg">
-        <video ref={camVideoRef} muted playsInline className="w-full h-full object-cover" />
+        <video ref={camVideoRef} muted playsInline autoPlay className="w-full h-full object-cover" data-testid="webcam-preview" />
         <div className="absolute top-1 left-1">
           <span className="h-2 w-2 rounded-full bg-red-500 recording-pulse inline-block" />
         </div>

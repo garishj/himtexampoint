@@ -189,7 +189,7 @@ export default function EnvironmentCheck() {
             testid="step-camera"
           >
             <div className="bg-black aspect-video rounded-sm overflow-hidden">
-              <video ref={videoRef} muted playsInline className="w-full h-full object-cover" />
+              <video ref={videoRef} muted playsInline autoPlay className="w-full h-full object-cover" data-testid="env-webcam-preview" />
             </div>
             <canvas ref={canvasRef} className="hidden" />
             {!camOk ? (

@@ -11,7 +11,7 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - Storage: Emergent Object Storage (videos, audio, ID cards)
 - Auth: JWT admin login + one-time JWT student invite links
 
-## Implemented (through iteration 7 — Feb 2026)
+## Implemented (through iteration 8 — Feb 2026)
 - Admin login (admin@himt.edu / himt12345), Evaluator Console dashboard
 - Tests CRUD with batch assignment, IST-scheduled windows, proctoring toggles (9)
 - **Question Banks**: separate collection. Create/list/update/delete banks + per-bank questions + CSV bulk import. One-shot auto-migration of legacy per-test questions into "Migrated · {title}" banks.
@@ -25,6 +25,8 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **Fast transcription pipeline**: `POST /api/student/attempt/{id}/answer` accepts `client_transcription` form field (from browser Web Speech API) — returns immediately. Only falls back to server Whisper via FastAPI BackgroundTasks if the client didn't supply one. Grading waits up to 60s for pending transcriptions before finalizing.
 - Background AI grading via asyncio.to_thread (event loop stays responsive)
 - try/finally ensures attempt.status always flips to submitted
+- **UI polish (Feb 2026)**: StudentGate name heading switched from heavy display serif (Fraunces) to clean sans-serif semibold.
+- **Camera feed fix (Feb 2026)**: Fixed black-screen bug on MobileEnvScan and LiveTest webcam preview — `srcObject` was being assigned to a still-unmounted `<video>` ref. Moved assignment into a `useEffect` gated on `phase`. Mobile armed-state now shows a yellow "CAMERA READY" banner; recording REC badge moved to top-center for visibility.
 
 ## Key API
 - `/api/admin/question-banks` (CRUD + per-bank /questions + /questions/bulk)

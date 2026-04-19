@@ -47,13 +47,28 @@ export default function MobileEnvScan() {
         audio: false,
       });
       streamRef.current = s;
-      if (videoRef.current) { videoRef.current.srcObject = s; videoRef.current.play().catch(() => {}); }
       setPhase("armed");
     } catch (e) {
       setPhase("error");
       setErrMsg("Camera permission denied. Please allow camera access and reload this page.");
     }
   };
+
+  // Attach the camera stream to the <video> element whenever both the ref and
+  // stream are available. This runs after React mounts the video element for
+  // the "armed" / "recording" phases — fixes black-screen bug where the ref
+  // was null at the time of assignment inside enableCam().
+  useEffect(() => {
+    if ((phase === "armed" || phase === "recording") && videoRef.current && streamRef.current) {
+      try {
+        if (videoRef.current.srcObject !== streamRef.current) {
+          videoRef.current.srcObject = streamRef.current;
+        }
+        const playPromise = videoRef.current.play();
+        if (playPromise && typeof playPromise.catch === "function") playPromise.catch(() => {});
+      } catch (e) { /* noop */ }
+    }
+  }, [phase]);
 
   const startRecording = () => {
     if (!streamRef.current) return;
@@ -147,11 +162,16 @@ export default function MobileEnvScan() {
       {(phase === "armed" || phase === "recording") && (
         <div className="flex-1 flex flex-col">
           <div className="relative flex-1 bg-black">
-            <video ref={videoRef} playsInline muted className="absolute inset-0 w-full h-full object-cover" />
+            <video ref={videoRef} playsInline muted autoPlay className="absolute inset-0 w-full h-full object-cover" />
+            {phase === "armed" && (
+              <div className="absolute top-6 left-1/2 -translate-x-1/2 bg-amber-500 text-black font-bold text-xs px-3 py-1.5 rounded-full shadow-lg tracking-wide">
+                CAMERA READY · TAP BELOW TO START
+              </div>
+            )}
             {phase === "recording" && (
               <>
-                <div className="absolute top-3 left-3 bg-red-600 text-white font-mono text-xs px-2 py-1 rounded-sm animate-pulse">
-                  ● REC {secondsLeft}s
+                <div className="absolute top-6 left-1/2 -translate-x-1/2 bg-red-600 text-white font-mono text-sm px-3 py-1.5 rounded-full shadow-lg animate-pulse tracking-wide">
+                  ● REC · {secondsLeft}s
                 </div>
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent p-4 text-center">
                   <div className="text-sm font-bold">Rotate slowly in a full circle</div>
@@ -163,10 +183,10 @@ export default function MobileEnvScan() {
           {phase === "armed" && (
             <button
               onClick={startRecording}
-              className="bg-red-600 text-white font-bold py-4 text-base tracking-wide"
+              className="bg-red-600 text-white font-bold py-4 text-base tracking-wide active:bg-red-700"
               data-testid="start-scan-btn"
             >
-              Start 360° Scan (10 seconds)
+              ● Start 360° Scan (10 seconds)
             </button>
           )}
         </div>

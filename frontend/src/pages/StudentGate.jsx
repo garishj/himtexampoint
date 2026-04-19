@@ -65,7 +65,7 @@ export default function StudentGate() {
 
       <main className="max-w-5xl mx-auto px-6 lg:px-10 py-16">
         <Overline>Welcome, candidate</Overline>
-        <h1 className="font-display font-black tracking-tighter text-[#0A2540] text-5xl sm:text-6xl mt-3">
+        <h1 className="font-sans font-semibold tracking-tight text-[#0A2540] text-4xl sm:text-5xl mt-3" data-testid="student-name-heading">
           {info.student_name}
         </h1>
         <p className="text-slate-600 mt-3 text-lg">
