@@ -95,6 +95,51 @@ async def require_student(creds: HTTPAuthorizationCredentials = Depends(bearer))
     return p
 
 
+async def _resolve_questions_for_test(test: dict) -> list:
+    """Resolve the concrete question set for an attempt:
+       pinned specific_question_ids + random sample per bank selection, deduped.
+    """
+    import random
+    specific_ids = list(test.get("specific_question_ids") or [])
+    selections = test.get("question_selections") or []
+    picked = []
+    seen = set()
+
+    if specific_ids:
+        pinned = await db.questions.find({"id": {"$in": specific_ids}}, {"_id": 0}).to_list(500)
+        by_id = {q["id"]: q for q in pinned}
+        # preserve admin's ordering
+        for qid in specific_ids:
+            q = by_id.get(qid)
+            if q and qid not in seen:
+                picked.append(q)
+                seen.add(qid)
+
+    for sel in selections:
+        bank_id = sel.get("bank_id")
+        count = int(sel.get("count") or 0)
+        if not bank_id or count <= 0:
+            continue
+        pool = await db.questions.find(
+            {"bank_id": bank_id, "id": {"$nin": list(seen)}}, {"_id": 0},
+        ).to_list(5000)
+        if not pool:
+            continue
+        k = min(count, len(pool))
+        sample = random.sample(pool, k)
+        for q in sample:
+            if q["id"] not in seen:
+                picked.append(q)
+                seen.add(q["id"])
+
+    # Backward-compat: if the test has no selections, fall back to legacy test_id questions
+    if not picked:
+        legacy = await db.questions.find({"test_id": test["id"]}, {"_id": 0}).to_list(500)
+        picked = legacy
+
+    return picked
+
+
 # ---------- Pydantic Models ----------
 class AdminLoginIn(BaseModel):
     email: EmailStr
@@ -108,6 +153,11 @@ class AdminOut(BaseModel):
     name: str
 
 
+class BankSelection(BaseModel):
+    bank_id: str
+    count: int = 1
+
+
 class TestIn(BaseModel):
     title: str
     description: str = ""
@@ -119,6 +169,8 @@ class TestIn(BaseModel):
     batches: List[str] = []
     scheduled_start: Optional[str] = None  # ISO 8601 datetime (UTC)
     scheduled_end: Optional[str] = None
+    question_selections: List[BankSelection] = []  # {bank_id, count} — random per attempt
+    specific_question_ids: List[str] = []  # pinned specific question ids
     proctoring_config: dict = Field(default_factory=lambda: {
         "id_ocr": True,
         "env_scan_360": True,
@@ -132,11 +184,17 @@ class TestIn(BaseModel):
     })
 
 
+class QuestionBankIn(BaseModel):
+    name: str
+    description: str = ""
+
+
 class QuestionIn(BaseModel):
     text: str
     key_concepts: List[str] = []
     ideal_answer: str = ""
     max_score: float = 10.0
+    bank_id: Optional[str] = None  # set when authored via bank endpoints
 
 
 class InviteIn(BaseModel):
@@ -179,6 +237,39 @@ async def on_startup():
     await db.tests.create_index("id", unique=True)
     await db.questions.create_index("id", unique=True)
     await db.attempts.create_index("id", unique=True)
+    await db.question_banks.create_index("id", unique=True)
+
+    # One-shot migration: questions without bank_id → create a default bank per test
+    # Forces legacy tests to use the bank-based question selection model.
+    legacy = await db.questions.count_documents({"bank_id": {"$in": [None, ""]}})
+    if legacy:
+        logger.info(f"Migrating {legacy} legacy test-scoped questions into banks…")
+        tests = await db.tests.find({}, {"_id": 0}).to_list(1000)
+        for t in tests:
+            orphan_qs = await db.questions.find(
+                {"test_id": t["id"], "bank_id": {"$in": [None, ""]}},
+                {"_id": 0},
+            ).to_list(1000)
+            if not orphan_qs:
+                continue
+            bank = {
+                "id": str(uuid.uuid4()),
+                "name": f"Migrated · {t.get('title', 'Test')}",
+                "description": f"Auto-created from legacy questions attached to test '{t.get('title')}'.",
+                "created_at": now_iso(),
+            }
+            await db.question_banks.insert_one(bank)
+            await db.questions.update_many(
+                {"test_id": t["id"], "bank_id": {"$in": [None, ""]}},
+                {"$set": {"bank_id": bank["id"]}},
+            )
+            await db.tests.update_one(
+                {"id": t["id"]},
+                {"$set": {
+                    "question_selections": [{"bank_id": bank["id"], "count": t.get("question_count", len(orphan_qs))}],
+                }},
+            )
+        logger.info("Legacy migration complete.")
 
 
 @app.on_event("shutdown")
@@ -223,7 +314,12 @@ async def create_test(body: TestIn, admin=Depends(require_admin)):
 async def list_tests(admin=Depends(require_admin)):
     tests = await db.tests.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
     for t in tests:
-        t["question_count_actual"] = await db.questions.count_documents({"test_id": t["id"]})
+        selections = t.get("question_selections") or []
+        specific = t.get("specific_question_ids") or []
+        effective = sum(int(s.get("count") or 0) for s in selections) + len(specific)
+        if effective == 0:
+            effective = await db.questions.count_documents({"test_id": t["id"]})
+        t["question_count_actual"] = effective
         t["attempts_count"] = await db.attempts.count_documents({"test_id": t["id"]})
     return tests
 
@@ -247,6 +343,114 @@ async def delete_test(test_id: str, admin=Depends(require_admin)):
     await db.tests.delete_one({"id": test_id})
     await db.questions.delete_many({"test_id": test_id})
     return {"ok": True}
+
+
+# ---------- Question Banks ----------
+@api.post("/admin/question-banks")
+async def create_bank(body: QuestionBankIn, admin=Depends(require_admin)):
+    doc = {
+        "id": str(uuid.uuid4()),
+        "created_by": admin["id"],
+        "created_at": now_iso(),
+        **body.model_dump(),
+    }
+    await db.question_banks.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/admin/question-banks")
+async def list_banks(admin=Depends(require_admin)):
+    banks = await db.question_banks.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    for b in banks:
+        b["question_count"] = await db.questions.count_documents({"bank_id": b["id"]})
+    return banks
+
+
+@api.get("/admin/question-banks/{bank_id}")
+async def get_bank(bank_id: str, admin=Depends(require_admin)):
+    b = await db.question_banks.find_one({"id": bank_id}, {"_id": 0})
+    if not b:
+        raise HTTPException(404, "Bank not found")
+    b["question_count"] = await db.questions.count_documents({"bank_id": bank_id})
+    return b
+
+
+@api.patch("/admin/question-banks/{bank_id}")
+async def update_bank(bank_id: str, body: QuestionBankIn, admin=Depends(require_admin)):
+    res = await db.question_banks.update_one({"id": bank_id}, {"$set": body.model_dump()})
+    if res.matched_count == 0:
+        raise HTTPException(404, "Bank not found")
+    return await db.question_banks.find_one({"id": bank_id}, {"_id": 0})
+
+
+@api.delete("/admin/question-banks/{bank_id}")
+async def delete_bank(bank_id: str, admin=Depends(require_admin)):
+    # Reject delete if any test currently references this bank
+    in_use = await db.tests.count_documents({"question_selections.bank_id": bank_id})
+    if in_use:
+        raise HTTPException(400, f"Bank is referenced by {in_use} test(s). Remove selections first.")
+    await db.question_banks.delete_one({"id": bank_id})
+    await db.questions.delete_many({"bank_id": bank_id})
+    return {"ok": True}
+
+
+@api.get("/admin/question-banks/{bank_id}/questions")
+async def list_bank_questions(bank_id: str, admin=Depends(require_admin)):
+    return await db.questions.find({"bank_id": bank_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+
+
+@api.post("/admin/question-banks/{bank_id}/questions")
+async def add_bank_question(bank_id: str, body: QuestionIn, admin=Depends(require_admin)):
+    b = await db.question_banks.find_one({"id": bank_id})
+    if not b:
+        raise HTTPException(404, "Bank not found")
+    payload = body.model_dump()
+    payload["bank_id"] = bank_id
+    doc = {"id": str(uuid.uuid4()), "created_at": now_iso(), **payload}
+    await db.questions.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.post("/admin/question-banks/{bank_id}/questions/bulk")
+async def bulk_upload_bank_questions(bank_id: str, file: UploadFile = File(...), admin=Depends(require_admin)):
+    """CSV bulk import into a bank. Headers: text, key_concepts, ideal_answer, max_score"""
+    import csv
+    import io as _io
+    b = await db.question_banks.find_one({"id": bank_id})
+    if not b:
+        raise HTTPException(404, "Bank not found")
+    data = await file.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    reader = csv.DictReader(_io.StringIO(text))
+    created, errors = [], []
+    for i, row in enumerate(reader, start=2):
+        try:
+            text_val = (row.get("text") or "").strip()
+            if not text_val:
+                errors.append({"row": i, "error": "empty text"})
+                continue
+            raw_kc = (row.get("key_concepts") or "").strip()
+            kc = [s.strip() for s in raw_kc.replace(";", "|").split("|") if s.strip()]
+            doc = {
+                "id": str(uuid.uuid4()),
+                "bank_id": bank_id,
+                "text": text_val,
+                "key_concepts": kc,
+                "ideal_answer": (row.get("ideal_answer") or "").strip(),
+                "max_score": float(row.get("max_score") or 10),
+                "created_at": now_iso(),
+            }
+            await db.questions.insert_one(doc)
+            doc.pop("_id", None)
+            created.append(doc)
+        except Exception as e:
+            errors.append({"row": i, "error": str(e)})
+    return {"created": len(created), "errors": errors, "questions": created}
 
 
 # ---------- Questions ----------
@@ -610,9 +814,11 @@ async def start_attempt(student=Depends(require_student)):
             return existing
         raise HTTPException(403, "Token already used")
 
-    questions = await db.questions.find({"test_id": rec["test_id"]}, {"_id": 0}).to_list(500)
-    qlimit = min(test["question_count"], len(questions))
-    selected = questions[:qlimit]
+    questions = await _resolve_questions_for_test(test)
+    # Cap at question_count only if legacy fallback returned more than requested.
+    if not (test.get("question_selections") or test.get("specific_question_ids")):
+        questions = questions[: max(1, int(test.get("question_count") or len(questions)))]
+    selected = questions
 
     attempt = {
         "id": str(uuid.uuid4()),

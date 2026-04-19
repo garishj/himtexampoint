@@ -18,9 +18,9 @@ import { Logo, Overline, StatCard } from "../components/himt/Primitives";
 import { fmtIST, fmtISTTime, toISTDatetimeLocal, fromISTDatetimeLocal } from "../lib/time";
 import { toast } from "sonner";
 import {
-  LogOut, Plus, ClipboardList, UsersRound, FileCheck2, Trophy,
+  LogOut, Plus, ClipboardList, UsersRound, Trophy,
   Copy, Trash2, Pencil, Mail, Link as LinkIcon, Bot, Upload, Download,
-  CheckCircle2, Activity, ListChecks,
+  CheckCircle2, Activity, ListChecks, Library, X,
 } from "lucide-react";
 
 const emptyTest = {
@@ -34,6 +34,8 @@ const emptyTest = {
   batches: [],
   scheduled_start: "",
   scheduled_end: "",
+  question_selections: [],      // [{bank_id, count}]
+  specific_question_ids: [],    // pinned ids
   proctoring_config: {
     id_ocr: true,
     env_scan_360: true,
@@ -73,6 +75,7 @@ export default function AdminDashboard() {
   const [invites, setInvites] = useState([]);
   const [attempts, setAttempts] = useState([]);
   const [ranksheet, setRanksheet] = useState(null);
+  const [banks, setBanks] = useState([]);
   const [tab, setTab] = useState("tests");
 
   const api = adminApi();
@@ -87,28 +90,36 @@ export default function AdminDashboard() {
     }
   };
 
-  useEffect(() => { loadTests(); /* eslint-disable-next-line */ }, []);
+  const loadBanks = async () => {
+    try {
+      const { data } = await adminApi().get("/admin/question-banks");
+      setBanks(data);
+    } catch (e) {}
+  };
+
+  useEffect(() => { loadTests(); loadBanks(); /* eslint-disable-next-line */ }, []);
 
   useEffect(() => {
     if (!activeTestId) return;
     (async () => {
       try {
-        const [qs, inv, att, rs] = await Promise.all([
-          api.get(`/admin/tests/${activeTestId}/questions`),
+        const [inv, att, rs] = await Promise.all([
           api.get(`/admin/tests/${activeTestId}/invites`),
           api.get(`/admin/attempts?test_id=${activeTestId}`),
           api.get(`/admin/tests/${activeTestId}/ranksheet`),
         ]);
-        setQuestions(qs.data);
         setInvites(inv.data);
         setAttempts(att.data);
         setRanksheet(rs.data);
+        // Effective question count = sum of selections + specifics
+        const t = tests.find((x) => x.id === activeTestId);
+        setQuestions(new Array(t?.question_count_actual || 0));
       } catch (e) {
         toast.error("Failed to refresh test data");
       }
     })();
     // eslint-disable-next-line
-  }, [activeTestId]);
+  }, [activeTestId, tests]);
 
   const logout = () => {
     localStorage.removeItem("himt_admin_token");
@@ -152,14 +163,14 @@ export default function AdminDashboard() {
                 ))}
               </SelectContent>
             </Select>
-            <TestDialog onSaved={loadTests} />
+            <TestDialog onSaved={loadTests} banks={banks} />
           </div>
         </div>
 
         {/* Stat cards */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
           <StatCard label="Tests" value={tests.length} sub="Configured" />
-          <StatCard label="Questions" value={questions.length} sub="In active test" accent="text-[#2563EB]" />
+          <StatCard label="Questions" value={banks.reduce((n, b) => n + (b.question_count || 0), 0)} sub={`across ${banks.length} bank${banks.length === 1 ? "" : "s"}`} accent="text-[#2563EB]" />
           <StatCard label="Invites" value={invites.length} sub={`${invites.filter((i) => i.is_used).length} used`} />
           <StatCard label="Attempts" value={attempts.length} sub={`${attempts.filter((a) => a.status === "graded").length} graded`} accent="text-[#10B981]" />
         </div>
@@ -169,8 +180,8 @@ export default function AdminDashboard() {
             <TabsTrigger value="tests" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-tests">
               <ClipboardList size={14} className="mr-1.5" /> Tests
             </TabsTrigger>
-            <TabsTrigger value="questions" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-questions">
-              <FileCheck2 size={14} className="mr-1.5" /> Questions
+            <TabsTrigger value="banks" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-banks">
+              <Library size={14} className="mr-1.5" /> Question Banks
             </TabsTrigger>
             <TabsTrigger value="invites" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-invites">
               <Mail size={14} className="mr-1.5" /> Invites
@@ -187,13 +198,10 @@ export default function AdminDashboard() {
           </TabsList>
 
           <TabsContent value="tests">
-            <TestsTable tests={tests} onChange={loadTests} activeId={activeTestId} onSelect={setActiveTestId} />
+            <TestsTable tests={tests} onChange={loadTests} activeId={activeTestId} onSelect={setActiveTestId} banks={banks} />
           </TabsContent>
-          <TabsContent value="questions">
-            <QuestionsPanel testId={activeTestId} questions={questions} onChange={async () => {
-              const { data } = await adminApi().get(`/admin/tests/${activeTestId}/questions`);
-              setQuestions(data);
-            }} />
+          <TabsContent value="banks">
+            <QuestionBanksPanel banks={banks} onChange={loadBanks} />
           </TabsContent>
           <TabsContent value="invites">
             <InvitesPanel testId={activeTestId} invites={invites} onChange={async () => {
@@ -216,7 +224,7 @@ export default function AdminDashboard() {
   );
 }
 
-function TestDialog({ test, onSaved }) {
+function TestDialog({ test, onSaved, banks = [] }) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(test || emptyTest);
   const isEdit = !!test;
@@ -322,6 +330,7 @@ function TestDialog({ test, onSaved }) {
             <div>
               <Label>Questions to show</Label>
               <Input type="number" min={1} value={form.question_count} onChange={(e) => setForm({ ...form, question_count: Number(e.target.value) })} className="rounded-sm font-mono" data-testid="test-qcount-input" />
+              <p className="text-[10px] text-slate-500 mt-1 font-mono">Auto-set from bank selections below.</p>
             </div>
             <div>
               <Label>TTR — seconds to start speaking</Label>
@@ -336,6 +345,22 @@ function TestDialog({ test, onSaved }) {
               <Input type="number" min={1} value={form.total_duration_minutes} onChange={(e) => setForm({ ...form, total_duration_minutes: Number(e.target.value) })} className="rounded-sm font-mono" />
             </div>
           </div>
+
+          {/* Question Bank Selection */}
+          <BankSelectionEditor
+            banks={banks}
+            selections={form.question_selections || []}
+            specificIds={form.specific_question_ids || []}
+            onChange={(sels, specs) => {
+              const total = sels.reduce((n, s) => n + (Number(s.count) || 0), 0) + (specs?.length || 0);
+              setForm({
+                ...form,
+                question_selections: sels,
+                specific_question_ids: specs,
+                question_count: total || form.question_count,
+              });
+            }}
+          />
 
           {/* Proctoring toggles */}
           <div className="border border-slate-200 rounded-sm p-4">
@@ -364,7 +389,7 @@ function TestDialog({ test, onSaved }) {
   );
 }
 
-function TestsTable({ tests, onChange, activeId, onSelect }) {
+function TestsTable({ tests, onChange, activeId, onSelect, banks = [] }) {
   const api = adminApi();
   const remove = async (id) => {
     if (!window.confirm("Delete this test and its questions?")) return;
@@ -414,7 +439,7 @@ function TestsTable({ tests, onChange, activeId, onSelect }) {
               <TableCell className="text-right">
                 <div className="flex items-center gap-2 justify-end">
                   <Button size="sm" variant="outline" className="rounded-sm" onClick={() => onSelect(t.id)} data-testid={`select-test-${t.id}`}>Open</Button>
-                  <TestDialog test={t} onSaved={onChange} />
+                  <TestDialog test={t} onSaved={onChange} banks={banks} />
                   <Button size="sm" variant="outline" className="rounded-sm text-red-600 border-red-200" onClick={() => remove(t.id)} data-testid={`delete-test-${t.id}`}>
                     <Trash2 size={14} />
                   </Button>
@@ -428,27 +453,33 @@ function TestsTable({ tests, onChange, activeId, onSelect }) {
   );
 }
 
-function QuestionsPanel({ testId, questions, onChange }) {
+function QuestionsPanel({ bankId, onChange }) {
+  const [questions, setQuestions] = useState([]);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(emptyQuestion);
   const [editing, setEditing] = useState(null);
 
   const api = adminApi();
+  const load = async () => {
+    if (!bankId) return;
+    const { data } = await api.get(`/admin/question-banks/${bankId}/questions`);
+    setQuestions(data);
+  };
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [bankId]);
+
   const save = async () => {
     const payload = { ...form, key_concepts: typeof form.key_concepts === "string" ? form.key_concepts.split(",").map(s => s.trim()).filter(Boolean) : form.key_concepts };
     if (editing) await api.patch(`/admin/questions/${editing.id}`, payload);
-    else await api.post(`/admin/tests/${testId}/questions`, payload);
+    else await api.post(`/admin/question-banks/${bankId}/questions`, payload);
     toast.success("Saved");
     setOpen(false); setEditing(null); setForm(emptyQuestion);
-    onChange();
+    await load(); onChange && onChange();
   };
   const del = async (qid) => {
     if (!window.confirm("Delete question?")) return;
     await api.delete(`/admin/questions/${qid}`);
-    toast.success("Deleted"); onChange();
+    toast.success("Deleted"); await load(); onChange && onChange();
   };
-
-  if (!testId) return <EmptyState title="Select a test" desc="Pick an active test above to manage questions." />;
 
   const downloadSample = async () => {
     try {
@@ -462,14 +493,14 @@ function QuestionsPanel({ testId, questions, onChange }) {
   const bulkUpload = async (file) => {
     const fd = new FormData(); fd.append("file", file);
     try {
-      const { data } = await adminApi().post(`/admin/tests/${testId}/questions/bulk`, fd);
+      const { data } = await adminApi().post(`/admin/question-banks/${bankId}/questions/bulk`, fd);
       toast.success(`${data.created} questions imported${data.errors?.length ? `, ${data.errors.length} errors` : ""}.`);
-      onChange();
+      await load(); onChange && onChange();
     } catch (e) { toast.error(e?.response?.data?.detail || "Bulk upload failed"); }
   };
 
   return (
-    <div className="mt-6 space-y-4">
+    <div className="mt-4 space-y-4" data-testid="bank-questions-panel">
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button variant="outline" onClick={downloadSample} className="rounded-sm" data-testid="download-question-sample-btn">
           <Download size={14} className="mr-1" /> Sample CSV
@@ -526,7 +557,7 @@ function QuestionsPanel({ testId, questions, onChange }) {
       </div>
 
       {!questions.length ? (
-        <EmptyState title="No questions yet" desc="Add questions with key concepts for this test." />
+        <div className="border border-dashed border-slate-300 rounded-sm p-10 text-center text-sm text-slate-500">No questions in this bank yet.</div>
       ) : (
         <div className="grid lg:grid-cols-2 gap-4">
           {questions.map((q, i) => (
@@ -558,6 +589,184 @@ function QuestionsPanel({ testId, questions, onChange }) {
             </div>
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+function QuestionBanksPanel({ banks, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState({ name: "", description: "" });
+  const [expanded, setExpanded] = useState(null);
+
+  const api = adminApi();
+  const save = async () => {
+    try {
+      if (!form.name.trim()) { toast.error("Name required"); return; }
+      if (editing) await api.patch(`/admin/question-banks/${editing.id}`, form);
+      else await api.post("/admin/question-banks", form);
+      toast.success(editing ? "Bank updated" : "Bank created");
+      setOpen(false); setEditing(null); setForm({ name: "", description: "" });
+      onChange && onChange();
+    } catch (e) { toast.error(e?.response?.data?.detail || "Save failed"); }
+  };
+  const remove = async (id) => {
+    if (!window.confirm("Delete this bank and all its questions?")) return;
+    try {
+      await api.delete(`/admin/question-banks/${id}`);
+      toast.success("Bank deleted");
+      if (expanded === id) setExpanded(null);
+      onChange && onChange();
+    } catch (e) { toast.error(e?.response?.data?.detail || "Delete failed"); }
+  };
+
+  return (
+    <div className="mt-6 space-y-5" data-testid="banks-panel">
+      <div className="flex items-center justify-between">
+        <div>
+          <Overline>Question Banks</Overline>
+          <div className="font-display font-black text-[#0A2540] text-2xl tracking-tight mt-1">
+            {banks.length} Bank{banks.length === 1 ? "" : "s"} · {banks.reduce((n, b) => n + (b.question_count || 0), 0)} Questions
+          </div>
+          <p className="text-xs text-slate-500 mt-1">Create reusable pools. Tests sample N random questions per bank at attempt-time.</p>
+        </div>
+        <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) { setEditing(null); setForm({ name: "", description: "" }); } }}>
+          <DialogTrigger asChild>
+            <Button className="bg-[#2563EB] text-white rounded-sm" data-testid="new-bank-btn">
+              <Plus size={14} className="mr-1" /> New Bank
+            </Button>
+          </DialogTrigger>
+          <DialogContent className="sm:max-w-md rounded-sm">
+            <DialogHeader>
+              <DialogTitle>{editing ? "Edit Bank" : "New Question Bank"}</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-3">
+              <div>
+                <Label>Name</Label>
+                <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="SOLAS Basics, Navigation, COLREGS…" className="rounded-sm" data-testid="bank-name-input" />
+              </div>
+              <div>
+                <Label>Description</Label>
+                <Textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={3} className="rounded-sm" />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setOpen(false)} className="rounded-sm">Cancel</Button>
+              <Button onClick={save} className="bg-[#0A2540] text-white rounded-sm" data-testid="bank-save-btn">Save</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </div>
+
+      {!banks.length ? (
+        <EmptyState title="No question banks yet" desc="Create your first bank — then reuse it across multiple tests." />
+      ) : (
+        <div className="space-y-3">
+          {banks.map((b) => (
+            <div key={b.id} className="bg-white border border-slate-200 rounded-sm" data-testid={`bank-row-${b.id}`}>
+              <div className="flex items-center justify-between p-4">
+                <button
+                  className="text-left flex-1"
+                  onClick={() => setExpanded(expanded === b.id ? null : b.id)}
+                  data-testid={`bank-expand-${b.id}`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Library size={18} className="text-[#2563EB]" />
+                    <div>
+                      <div className="font-bold text-[#0A2540]">{b.name}</div>
+                      <div className="text-xs text-slate-500">{b.description || "—"}</div>
+                    </div>
+                  </div>
+                </button>
+                <div className="flex items-center gap-3">
+                  <Badge variant="outline" className="rounded-sm font-mono">{b.question_count} Q</Badge>
+                  <Button size="sm" variant="outline" className="rounded-sm" onClick={() => { setEditing(b); setForm({ name: b.name, description: b.description || "" }); setOpen(true); }} data-testid={`edit-bank-${b.id}`}>
+                    <Pencil size={14} />
+                  </Button>
+                  <Button size="sm" variant="outline" className="rounded-sm text-red-600 border-red-200" onClick={() => remove(b.id)} data-testid={`delete-bank-${b.id}`}>
+                    <Trash2 size={14} />
+                  </Button>
+                </div>
+              </div>
+              {expanded === b.id && (
+                <div className="border-t border-slate-200 p-4 bg-slate-50/50">
+                  <QuestionsPanel bankId={b.id} onChange={onChange} />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BankSelectionEditor({ banks, selections, specificIds, onChange }) {
+  const add = () => {
+    if (!banks.length) { toast.error("Create a Question Bank first (tab: Question Banks)"); return; }
+    onChange([...selections, { bank_id: banks[0].id, count: 1 }], specificIds);
+  };
+  const update = (i, field, val) => {
+    const next = selections.map((s, idx) => (idx === i ? { ...s, [field]: field === "count" ? Math.max(0, Number(val) || 0) : val } : s));
+    onChange(next, specificIds);
+  };
+  const removeRow = (i) => onChange(selections.filter((_, idx) => idx !== i), specificIds);
+  const total = selections.reduce((n, s) => n + (Number(s.count) || 0), 0) + (specificIds?.length || 0);
+
+  return (
+    <div className="border border-slate-200 rounded-sm p-4 bg-slate-50" data-testid="bank-selection-editor">
+      <div className="flex items-center justify-between">
+        <div>
+          <Overline>Question Selection</Overline>
+          <p className="text-xs text-slate-500 mt-1">Pick N random questions from one or more banks. Each student gets a different random sample at attempt-time.</p>
+        </div>
+        <Badge className="rounded-sm bg-[#0A2540] text-white font-mono" data-testid="selection-total-badge">
+          {total} question{total === 1 ? "" : "s"} total
+        </Badge>
+      </div>
+
+      <div className="mt-4 space-y-2">
+        {selections.map((s, i) => {
+          const bank = banks.find((b) => b.id === s.bank_id);
+          const available = bank?.question_count || 0;
+          const tooMany = s.count > available;
+          return (
+            <div key={i} className="flex items-center gap-2" data-testid={`selection-row-${i}`}>
+              <Select value={s.bank_id} onValueChange={(v) => update(i, "bank_id", v)}>
+                <SelectTrigger className="flex-1 rounded-sm" data-testid={`selection-bank-${i}`}>
+                  <SelectValue placeholder="Choose a bank" />
+                </SelectTrigger>
+                <SelectContent>
+                  {banks.map((b) => (
+                    <SelectItem key={b.id} value={b.id}>{b.name} ({b.question_count})</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Input
+                type="number" min={1} max={available || 999}
+                value={s.count}
+                onChange={(e) => update(i, "count", e.target.value)}
+                className={`w-28 rounded-sm font-mono ${tooMany ? "border-red-400 text-red-600" : ""}`}
+                data-testid={`selection-count-${i}`}
+              />
+              <Button size="sm" variant="outline" className="rounded-sm text-red-600 border-red-200" onClick={() => removeRow(i)} data-testid={`selection-remove-${i}`}>
+                <X size={14} />
+              </Button>
+            </div>
+          );
+        })}
+        <Button
+          type="button" variant="outline" className="rounded-sm w-full border-dashed"
+          onClick={add}
+          data-testid="add-selection-btn"
+        >
+          <Plus size={14} className="mr-1" /> Add bank selection
+        </Button>
+      </div>
+
+      {!banks.length && (
+        <p className="text-xs text-amber-700 mt-3 font-mono">No banks available — go to the Question Banks tab to create one first.</p>
       )}
     </div>
   );
