@@ -1,0 +1,150 @@
+{
+  "project_context": {
+    "name": "Project HIMT: Secure Oral Assessment Platform",
+    "theme": "LIGHT",
+    "archetype": "4 (Swiss & High-Contrast - Maritime Edition)",
+    "description": "Secure web-based examination portal for BSM DNS Sponsorship screening with Real-time Voice-Response (RVR), AI grading, ID verification, and 360° environment scans.",
+    "emotional_tone": "Heavy-Duty but Simple. Trustworthy, official, fail-safe, non-intimidating but strict.",
+    "target_audience": "12th-standard students (test-takers) and Admin/Evaluators (institute staff)."
+  },
+  "typography": {
+    "strategy": "Swiss Brutalist (Tech/Authority) - Radical weight contrast (Black vs Light)",
+    "fonts": {
+      "headings": "Cabinet Grotesk",
+      "body": "IBM Plex Sans",
+      "mono": "IBM Plex Mono"
+    },
+    "font_sizes": {
+      "h1": "text-4xl sm:text-5xl lg:text-6xl tracking-tighter font-black",
+      "h2": "text-2xl sm:text-3xl lg:text-4xl tracking-tight font-bold",
+      "h3": "text-xl sm:text-2xl font-semibold",
+      "h4": "text-lg sm:text-xl font-medium",
+      "body": "text-base leading-relaxed",
+      "small_accent": "text-sm tracking-[0.2em] uppercase font-bold",
+      "timer_display": "text-6xl sm:text-8xl font-black font-mono tracking-tighter"
+    },
+    "rules": [
+      "Headings (>32px) MUST use tracking-tight or tracking-tighter.",
+      "Overlines and small labels MUST be uppercase with wide spacing (tracking-[0.2em]).",
+      "Use IBM Plex Mono for all numerical data, timers, scores, and timestamps in transcripts.",
+      "Do NOT use Inter for headings."
+    ]
+  },
+  "color_palette": {
+    "base": {
+      "bg": "#FFFFFF",
+      "surface": "#F8FAFC",
+      "border": "#E2E8F0"
+    },
+    "brand": {
+      "primary": "#0A2540",
+      "accent": "#2563EB"
+    },
+    "status": {
+      "alert": "#E11D48",
+      "recording": "#EF4444",
+      "success": "#10B981",
+      "warning": "#F59E0B"
+    },
+    "text": {
+      "primary": "#0F172A",
+      "secondary": "#475569",
+      "muted": "#94A3B8",
+      "inverse": "#FFFFFF"
+    },
+    "rules": [
+      "Base backgrounds must be pure white (#FFFFFF) or off-white slate (#F8FAFC).",
+      "Primary brand color is Deep Maritime Navy (#0A2540) - use for structural elements, headers, and major typography.",
+      "Accent color is Royal Blue (#2563EB) - use sparingly for primary actions.",
+      "Alert color is Rose/Red (#E11D48) - reserve exclusively for recording indicators, strict proctoring flags, and critical timers (< 5s).",
+      "Ensure text meets APCA/WCAG AA standards against backgrounds."
+    ]
+  },
+  "layout_spacing": {
+    "strategies": {
+      "admin_dashboard": "The 'Control Room' Grid. Dense, data-heavy, scan-optimized. Base grid: grid-cols-1 md:grid-cols-3 lg:grid-cols-4. Gap strategy: gap-4 or gap-6. Every pixel must be utilized. Use h-full on children.",
+      "student_onboarding": "The 'Tetris' Grid (Mode A). Asymmetrical. Mix of camera feed (large block), ID verification (tall block), and instructions. Generous gaps (gap-8).",
+      "student_live_test": "Zen Mode. Maximum negative space. Question centered prominently. Fixed header for status (Recording dot, Network ping). Fixed footer for voice wave. Timer displayed top-center or right. Use massive paddings (p-12, p-24) to create breathing room."
+    },
+    "spacing_scale": "p-1, p-2, p-4, p-6, p-8, p-12, p-16, p-20, p-24, p-32",
+    "rules": [
+      "Containers with borders must have internal padding (p-6 or p-8) to prevent text collision.",
+      "Image constraints: Mobile height limit 80vh."
+    ]
+  },
+  "surface_strategies": {
+    "student_portal_nav": "Crystal Glassmorphism. backdrop-blur-xl bg-white/80 border-b border-slate-200. Ensures nav elements are readable if floating over test content.",
+    "admin_cards": "Grid Borders (The 'Technical' Look). Flat background (bg-white), 1px solid border (border-slate-200), no ambient shadow. Sharp edges (rounded-none) or subtle radii (rounded-sm max 4px). Hover state: Slight lift (-translate-y-1), subtle shadow (shadow-md).",
+    "proctoring_alerts": "Neumorphism (Tactile). Use for small action buttons and flags. Mix soft shadows with sharp inner contrasts to ensure accessibility.",
+    "live_test_backdrop": "Pure white background. No distractions, no patterns. Utilitarian focus."
+  },
+  "components": {
+    "strategy": "Hybrid",
+    "html_tailwind": [
+      "Student Live Test Screen (raw divs for overlapping absolute elements like timer and voice waves)",
+      "Hybrid Grading Split-Screen Layout (requires custom flex/grid structures)"
+    ],
+    "shadcn": [
+      "Admin Dashboard controls (Tables for Rank Sheet, Select/Dropdown for Test Config, Dialogs for Question Management)",
+      "Forms (ALWAYS use Shadcn Input, Select, Form, Checkbox)",
+      "Charts (Shadcn chart components / recharts for proctoring analytics)"
+    ],
+    "rules": [
+      "Do NOT build complex interactive components (calendars, selects) from scratch.",
+      "Do not overuse Shadcn 'Card' - rely on Grid Borders layout for the Admin side.",
+      "Customize Shadcn radii to max 4px (rounded-sm) to fit the Swiss/Maritime strict aesthetic."
+    ]
+  },
+  "motion": {
+    "animations": {
+      "voice_wave": "Real-time CSS or SVG wave animations in the student portal, pulsing based on RVR (simulated).",
+      "recording_dot": "Slow pulse animation (animate-pulse) in #E11D48.",
+      "timer": "Smooth CSS transitions. Turns red and slightly scales up when < 5s remaining.",
+      "hover_states": "Crisp, fast transitions for admin buttons (transition: transform 0.15s ease, background-color 0.15s ease)."
+    },
+    "accessibility": "Respect prefers-reduced-motion. Decorative animations must have aria-hidden=\"true\"."
+  },
+  "icons_assets": {
+    "library": "lucide-react (already installed)",
+    "usage": "Use Phosphor-like strict, geometric icons if customizing, otherwise stick to standard Lucide icons for consistency."
+  },
+  "media": {
+    "image_urls": [
+      {
+        "url": "https://images.pexels.com/photos/9159001/pexels-photo-9159001.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "category": "hero_student_test",
+        "description": "Focused student sitting at a laptop. Use for onboarding/landing hero or instructions placeholder."
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1774009561035-d2ed36545884?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2NDJ8MHwxfHNlYXJjaHwxfHxtYXJpdGltZSUyMHNoaXAlMjBtaW5pbWFsfGVufDB8fHx8MTc3NjU5ODM5N3ww&ixlib=rb-4.1.0&q=85",
+        "category": "maritime_background",
+        "description": "Minimalist bow of a ship on calm ocean. Use for login screen background or aesthetic brand breaks. Must use black/50 overlay."
+      },
+      {
+        "url": "https://images.pexels.com/photos/33233520/pexels-photo-33233520.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "category": "maritime_accent",
+        "description": "Solitary red cargo ship. Use for dashboard banners or placeholder graphics."
+      },
+      {
+        "url": "https://images.pexels.com/photos/37027618/pexels-photo-37027618.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "category": "security_trust",
+        "description": "Shiny metal padlock. Use for pre-test environment check (ID OCR, lockdown browser) onboarding screens to emphasize security."
+      }
+    ]
+  },
+  "accessibility": {
+    "contrast": "Normal text (>4.5:1), Large text (>3:1).",
+    "focus": "Focus rings MUST have high contrast (e.g., focus:ring-2 focus:ring-blue-600 focus:ring-offset-2).",
+    "testing_attributes": "All interactive and key informational elements MUST include `data-testid` attribute (e.g., `data-testid=\"start-exam-button\"`)."
+  },
+  "instructions_to_main_agent": [
+    "Write files in standard `.js` (JSX) format as requested by the environment, not `.tsx`.",
+    "Do NOT use placeholder text or dummy image URLs. ONLY use the provided URLs in the `media` section.",
+    "Implement the 'Control Room Grid' for the Admin Dashboard (split-screen AI grading + alerts) using tight gaps and max height scaling.",
+    "For the student interface, prioritize 'Zen Mode'. A stark, massive timer, center-aligned questions, and a pulsating voice wave are all that should be visible.",
+    "The 5-second voice detection rule should be visually apparent (e.g., timer turns red, warning flashes if silence detected).",
+    "Ensure the split-screen hybrid grading UI allows side-by-side view of AI transcript and human scoring form.",
+    "Apply `data-testid` to all actionable components and significant text nodes.",
+    "Use pure white and deep maritime navy as the predominant colors, with red for recording and critical alerts. No gradients unless specifically required for overlays."
+  ]
+}
