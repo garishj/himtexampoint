@@ -45,12 +45,23 @@ export default function EnvironmentCheck() {
   const enableCam = async () => {
     try {
       const s = await getCamMicStream();
+      const v = s.getVideoTracks();
+      if (v.length === 0 || v[0].readyState !== "live") {
+        s.getTracks().forEach((t) => t.stop());
+        toast.error("Camera permission was denied or no webcam detected. Please allow the camera and retry.", { duration: 8000 });
+        return;
+      }
       setStream(s);
       if (videoRef.current) { videoRef.current.srcObject = s; videoRef.current.play(); }
       setCamOk(true);
       toast.success("Camera & microphone enabled.");
     } catch (e) {
-      toast.error("Permission denied for camera/mic.");
+      const msg = (e && e.name === "NotAllowedError")
+        ? "Camera/microphone permission denied. Enable both in your browser site settings and try again."
+        : (e && e.name === "NotFoundError")
+          ? "No camera or microphone detected. Connect a webcam and retry."
+          : "Permission denied for camera/mic.";
+      toast.error(msg, { duration: 8000 });
     }
   };
 
@@ -62,6 +73,13 @@ export default function EnvironmentCheck() {
     c.height = v.videoHeight || 480;
     c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
     return new Promise((resolve) => c.toBlob(resolve, "image/jpeg", 0.85));
+  };
+
+  const captureIdFromCamera = async () => {
+    if (!camOk) return toast.error("Enable the camera first");
+    const blob = await snapshot();
+    if (!blob) return toast.error("Camera not ready yet");
+    uploadIdCard(new File([blob], "id_card.jpg", { type: "image/jpeg" }));
   };
 
   const uploadIdCard = async (file) => {
@@ -159,49 +177,82 @@ export default function EnvironmentCheck() {
             <Step
               number="02"
               icon={IdCard}
-              title="Upload student ID card"
+              title="Verify your identity (live)"
               done={idUploaded}
               testid="step-id"
               disabled={!camOk}
             >
-            <div className="bg-slate-50 border border-dashed border-slate-300 rounded-sm p-6 text-center">
-              {idOCR ? (
-                <div className="text-sm">
+            <div className="space-y-3">
+              {/* Live framing preview with dashed overlay */}
+              <div className="relative bg-black aspect-video rounded-sm overflow-hidden">
+                <video
+                  ref={(el) => { if (el && stream) { el.srcObject = stream; el.muted = true; el.play().catch(()=>{});} }}
+                  playsInline muted
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+                {/* Dashed framing guide */}
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                  <div className="border-2 border-dashed border-white/80 rounded-md w-[78%] aspect-[1.586/1] relative">
+                    <span className="absolute -top-3 left-3 bg-[#0A2540] text-white text-[10px] font-bold tracking-[0.2em] px-2 py-0.5 rounded-sm">
+                      HOLD ID HERE
+                    </span>
+                    <span className="absolute -bottom-3 right-3 bg-white text-[#0A2540] text-[10px] font-mono font-bold px-2 py-0.5 rounded-sm border border-slate-300">
+                      ID-CARD · 1.586:1
+                    </span>
+                  </div>
+                </div>
+                {!camOk && (
+                  <div className="absolute inset-0 bg-slate-900/80 flex items-center justify-center text-xs text-white font-mono">
+                    Enable the camera first
+                  </div>
+                )}
+              </div>
+
+              {/* Status */}
+              {idOCR && (
+                <div className="bg-slate-50 border border-slate-200 rounded-sm p-3 text-xs">
                   <div className={`font-bold ${idOCR.verified ? "text-green-700" : "text-red-700"}`}>
                     {idOCR.verified ? "Identity verified ✓" : "Identity NOT verified ✕"}
                   </div>
-                  <div className="text-slate-600 mt-2 font-mono text-xs" data-testid="id-ocr-details">
-                    Detected name: {idOCR.name || "—"}<br />
-                    ID #: {idOCR.id_number || "—"}<br />
-                    Expected: {idOCR.expected_name || "—"}<br />
+                  <div className="text-slate-600 mt-1 font-mono" data-testid="id-ocr-details">
+                    Detected: {idOCR.name || "—"} · Expected: {idOCR.expected_name || "—"}<br />
                     Match: <span className={idOCR.verified ? "text-green-700 font-bold" : "text-red-700 font-bold"}>
                       {Math.round((idOCR.match_ratio || 0) * 100)}%
                     </span> (need ≥ 75%)
                   </div>
                   {!idOCR.verified && (
-                    <div className="mt-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-sm p-2">
-                      The name on your ID does not match the assigned student ({idOCR.expected_name}). Please hold the correct ID clearly in front of the camera and re-upload. The test cannot start until this matches.
+                    <div className="mt-2 text-red-700">
+                      Re-upload a clearer photo of the correct student's ID. The test cannot start until this matches.
                     </div>
                   )}
                 </div>
-              ) : (
-                <>
-                  <Upload size={32} className="mx-auto text-slate-400" />
-                  <p className="text-sm text-slate-600 mt-2">Hold your college/ID card clearly in front of the camera and upload a photo.</p>
-                  <p className="text-[10px] text-slate-500 mt-1 font-mono">The name on the ID must match your assigned name (≥ 75%).</p>
-                </>
               )}
-              <label className="block mt-3">
-                <input
-                  type="file" accept="image/*" capture="environment"
-                  className="hidden" disabled={!camOk}
-                  onChange={(e) => e.target.files[0] && uploadIdCard(e.target.files[0])}
-                  data-testid="id-upload-input"
-                />
-                <span className="inline-block cursor-pointer px-4 py-2 bg-[#2563EB] text-white rounded-sm text-sm font-bold">
-                  {idOCR ? "Re-upload ID" : "Choose Image"}
-                </span>
-              </label>
+
+              {/* Actions */}
+              <div className="flex gap-2">
+                <Button
+                  onClick={captureIdFromCamera}
+                  disabled={!camOk}
+                  className="flex-1 bg-[#2563EB] text-white rounded-sm"
+                  data-testid="capture-id-camera-btn"
+                >
+                  <Camera size={14} className="mr-1" /> Capture from Camera
+                </Button>
+                <label className="flex-1">
+                  <input
+                    type="file" accept="image/*" capture="environment"
+                    className="hidden" disabled={!camOk}
+                    onChange={(e) => e.target.files[0] && uploadIdCard(e.target.files[0])}
+                    data-testid="id-upload-input"
+                  />
+                  <span className={`w-full block text-center cursor-pointer px-4 py-2 border border-slate-300 rounded-sm text-sm font-bold ${!camOk ? "opacity-50 cursor-not-allowed" : "hover:bg-slate-50"}`}>
+                    <Upload size={14} className="inline mr-1" /> Upload photo
+                  </span>
+                </label>
+              </div>
+              <p className="text-[10px] text-slate-500 font-mono text-center">
+                Hold your ID inside the dashed box · name must match ≥ 75%
+              </p>
             </div>
             </Step>
           )}

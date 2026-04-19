@@ -1489,6 +1489,9 @@ async def ws_live_progress(websocket: WebSocket, test_id: str, token: str = Quer
     except WebSocketDisconnect:
         return
     except Exception as e:
+        # Normal client-initiated close (1005/1006) — not an error worth logging.
+        if "1005" in str(e) or "1006" in str(e):
+            return
         logger.error(f"WS live-progress error: {e}")
         try:
             await websocket.close()

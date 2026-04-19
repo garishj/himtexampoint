@@ -112,6 +112,22 @@ export default function LiveTest() {
   const startCapturing = async () => {
     try {
       const cam = await getCamMicStream();
+      // Strict validation: must have a LIVE video track. If only audio came through
+      // (user denied webcam permission or camera is in use elsewhere), fail hard.
+      const videoTracks = cam.getVideoTracks();
+      if (videoTracks.length === 0 || videoTracks[0].readyState !== "live") {
+        cam.getTracks().forEach((t) => t.stop());
+        toast.error(
+          "Camera permission was denied or the webcam is not available. Please enable the camera in your browser settings and refresh — the test cannot start without video.",
+          { duration: 10000 },
+        );
+        return;
+      }
+      // Watch the video track for mid-test termination
+      videoTracks[0].onended = () => {
+        logEvent("virtual_camera", "high", "Webcam track ended during test");
+        toast.error("Webcam was disconnected — this has been flagged.", { duration: 8000 });
+      };
       camStreamRef.current = cam;
       if (camVideoRef.current) { camVideoRef.current.srcObject = cam; camVideoRef.current.play(); }
 
@@ -166,7 +182,12 @@ export default function LiveTest() {
       setPhase("listening");
       startQuestion(0);
     } catch (e) {
-      toast.error("Camera or screen permission denied — cannot start test.");
+      const msg = (e && e.name === "NotAllowedError")
+        ? "Camera/microphone permission denied. Enable both in browser settings and refresh — the test cannot start without webcam video."
+        : (e && e.name === "NotFoundError")
+          ? "No camera or microphone detected on this device. Connect a webcam and retry."
+          : "Camera or screen permission denied — cannot start test.";
+      toast.error(msg, { duration: 10000 });
     }
   };
 
