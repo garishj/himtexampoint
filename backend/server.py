@@ -982,6 +982,7 @@ async def submit_answer(
     question_id: str = Form(...),
     skipped: str = Form("false"),
     duration_seconds: float = Form(0),
+    client_transcription: str = Form(""),
     file: Optional[UploadFile] = File(None),
     student=Depends(require_student),
 ):
@@ -997,6 +998,12 @@ async def submit_answer(
     if file and not skipped_bool:
         audio_rec = await _save_upload(file, "answers", attempt_id)
 
+    # Prefer free in-browser Web Speech API transcript (zero-cost, real-time).
+    # Fall back to server-side Whisper if the client didn't supply one.
+    client_text = (client_transcription or "").strip()
+    initial_transcript = client_text if client_text else ("[transcribing…]" if audio_rec else "")
+    initial_status = "done" if client_text else ("pending" if audio_rec else "skipped")
+
     ans_doc = {
         "id": str(uuid.uuid4()),
         "attempt_id": attempt_id,
@@ -1004,8 +1011,9 @@ async def submit_answer(
         "question_text": q["text"],
         "key_concepts": q.get("key_concepts", []),
         "audio_path": audio_rec["storage_path"] if audio_rec else None,
-        "transcription": "" if not audio_rec else "[transcribing…]",
-        "transcription_status": "pending" if audio_rec else "skipped",
+        "transcription": initial_transcript,
+        "transcription_status": initial_status,
+        "transcription_source": "browser" if client_text else ("whisper" if audio_rec else "none"),
         "skipped": skipped_bool,
         "duration_seconds": duration_seconds,
         "ai_score": None,
@@ -1018,8 +1026,8 @@ async def submit_answer(
     await db.answers.insert_one(ans_doc)
     ans_doc.pop("_id", None)
 
-    # Kick off transcription in the background — student can move to the next question immediately.
-    if audio_rec:
+    # Only fall back to server Whisper if the browser didn't transcribe.
+    if audio_rec and not client_text:
         background_tasks.add_task(
             _transcribe_answer_task,
             ans_doc["id"],

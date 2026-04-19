@@ -38,6 +38,8 @@ export default function LiveTest() {
   const currentAnswerRecorderStreamRef = useRef(null);
   const gazeTimerRef = useRef(null);
   const afpStateRef = useRef({ quietSince: null });
+  const recognitionRef = useRef(null);
+  const transcriptRef = useRef("");
 
   // Proctoring config — true by default if not specified
   const pc = test?.proctoring_config || {};
@@ -297,6 +299,29 @@ export default function LiveTest() {
     answerRecorderRef.current = rec;
     answerStartRef.current = Date.now();
 
+    // Free in-browser speech-to-text via Web Speech API (Chromium-native).
+    // Runs in parallel with audio recording — instant transcript, zero server cost.
+    transcriptRef.current = "";
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRec) {
+      try {
+        const r = new SpeechRec();
+        r.lang = "en-IN";
+        r.continuous = true;
+        r.interimResults = true;
+        r.onresult = (ev) => {
+          let finalText = "";
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript + " ";
+          }
+          if (finalText) transcriptRef.current += finalText;
+        };
+        r.onerror = (e) => console.warn("SpeechRec error:", e.error);
+        r.start();
+        recognitionRef.current = r;
+      } catch (e) { /* ignore */ }
+    }
+
     // Answer countdown
     let left = test.answer_duration_seconds;
     setAnswerLeft(left);
@@ -315,6 +340,14 @@ export default function LiveTest() {
     clearInterval(ttrTimerRef.current);
     vadRef.current?.stop();
 
+    // Stop browser STT and capture final transcript
+    let clientTranscript = "";
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop(); } catch (e) {}
+      recognitionRef.current = null;
+      clientTranscript = (transcriptRef.current || "").trim();
+    }
+
     setPhase("saving");
     const question = questions[qIndex];
     const duration = (Date.now() - (answerStartRef.current || Date.now())) / 1000;
@@ -330,6 +363,9 @@ export default function LiveTest() {
       fd.append("question_id", question.id);
       fd.append("skipped", String(skipped));
       fd.append("duration_seconds", String(duration));
+      if (!skipped && clientTranscript) {
+        fd.append("client_transcription", clientTranscript);
+      }
       if (!skipped && blob) {
         fd.append("file", new File([blob], "answer.webm", { type: blob.type || "audio/webm" }));
       }
@@ -402,6 +438,7 @@ export default function LiveTest() {
           <p className="text-slate-600 mt-3">
             Clicking Start will enable{on("fullscreen_lockdown") ? " full-screen lockdown," : ""} webcam,
             microphone{on("screen_recording") ? " and screen sharing" : ""}.
+            Your spoken answers will be transcribed in real-time by your browser (no data leaves your device for transcription).
             Please grant all permissions when prompted.
           </p>
           <Button

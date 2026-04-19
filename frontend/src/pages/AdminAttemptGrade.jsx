@@ -145,8 +145,22 @@ export default function AdminAttemptGrade() {
                   </div>
                 )}
                 <div className="mt-4">
-                  <Overline>Transcription</Overline>
-                  <p className="mt-1 text-sm text-slate-700 font-mono leading-relaxed italic min-h-[2em]">
+                  <div className="flex items-center justify-between">
+                    <Overline>Transcription</Overline>
+                    {ans.transcription_source === "browser" && (
+                      <Badge variant="outline" className="rounded-sm font-mono text-[10px] border-emerald-300 text-emerald-700">Browser STT · real-time</Badge>
+                    )}
+                    {ans.transcription_source === "whisper" && ans.transcription_status === "done" && (
+                      <Badge variant="outline" className="rounded-sm font-mono text-[10px]">Whisper</Badge>
+                    )}
+                    {ans.transcription_status === "pending" && (
+                      <Badge variant="outline" className="rounded-sm font-mono text-[10px] border-amber-300 text-amber-700">transcribing…</Badge>
+                    )}
+                    {ans.transcription_status === "failed" && (
+                      <Badge variant="outline" className="rounded-sm font-mono text-[10px] border-red-300 text-red-700">STT failed</Badge>
+                    )}
+                  </div>
+                  <p className="mt-1 text-sm text-slate-700 font-mono leading-relaxed italic min-h-[2em]" data-testid={`transcript-${ans.id}`}>
                     {ans.transcription || <span className="text-slate-400">— no transcription —</span>}
                   </p>
                 </div>
