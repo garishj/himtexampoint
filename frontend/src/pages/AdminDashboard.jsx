@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { adminApi } from "../lib/api";
+import { adminApi, API } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
@@ -886,7 +886,10 @@ function RanksheetPanel({ ranksheet }) {
         <div>
           <Overline>DNS Eligibility Rank Sheet</Overline>
           <div className="font-display font-black text-[#0A2540] text-2xl tracking-tight mt-1">
-            Formula: Final = AI × 0.4 + Human × 0.6
+            Formula: Final = AI × 0.4 + Human × 0.6 · Integrity penalty = min(20%, severity × 1.5)
+          </div>
+          <div className="text-xs font-mono text-slate-500 mt-1">
+            Severity: low=1 · medium=2 · high=3 · Rank is sorted by integrity-adjusted score.
           </div>
         </div>
       </div>
@@ -899,13 +902,15 @@ function RanksheetPanel({ ranksheet }) {
             <TableHead className="font-mono">Human</TableHead>
             <TableHead className="font-mono">Final</TableHead>
             <TableHead className="font-mono">Max</TableHead>
-            <TableHead className="font-mono">Flags</TableHead>
+            <TableHead className="font-mono">Severity</TableHead>
+            <TableHead className="font-mono">Penalty</TableHead>
+            <TableHead className="font-mono">Adjusted</TableHead>
             <TableHead>Status</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {ranksheet.rows.map((r) => (
-            <TableRow key={r.attempt_id}>
+            <TableRow key={r.attempt_id} data-testid={`rank-row-${r.attempt_id}`}>
               <TableCell className="font-mono font-black text-[#0A2540]">{r.rank ? `#${r.rank}` : "—"}</TableCell>
               <TableCell>
                 <div className="font-bold text-[#0A2540]">{r.student_name}</div>
@@ -913,9 +918,20 @@ function RanksheetPanel({ ranksheet }) {
               </TableCell>
               <TableCell className="font-mono">{r.ai_score ?? "—"}</TableCell>
               <TableCell className="font-mono">{r.human_score ?? "—"}</TableCell>
-              <TableCell className="font-mono font-black text-[#2563EB]">{r.final_score ?? "—"}</TableCell>
+              <TableCell className="font-mono">{r.final_score ?? "—"}</TableCell>
               <TableCell className="font-mono text-slate-500">{r.max_possible}</TableCell>
-              <TableCell className="font-mono">{r.proctoring_flags_count}</TableCell>
+              <TableCell className="font-mono">
+                <span className={(r.proctoring_severity_score || 0) > 6 ? "text-red-600 font-bold" : (r.proctoring_severity_score || 0) > 0 ? "text-amber-600" : "text-slate-400"}>
+                  {r.proctoring_severity_score || 0}
+                </span>
+                {r.proctoring_high_count > 0 && (
+                  <span className="ml-1 text-[10px] text-red-600 font-bold">·{r.proctoring_high_count}H</span>
+                )}
+              </TableCell>
+              <TableCell className="font-mono text-slate-500">
+                {r.integrity_penalty_pct ? `-${r.integrity_penalty_pct}%` : "—"}
+              </TableCell>
+              <TableCell className="font-mono font-black text-[#2563EB]">{r.integrity_adjusted_score ?? "—"}</TableCell>
               <TableCell>
                 <Badge className={`rounded-sm ${r.status === "graded" ? "bg-[#0A2540] text-white" : "bg-slate-200 text-slate-700"}`}>{r.status}</Badge>
               </TableCell>
@@ -940,20 +956,82 @@ function LiveMonitorPanel({ testId }) {
   const [data, setData] = useState(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [lastUpdate, setLastUpdate] = useState(null);
+  const [transport, setTransport] = useState("connecting"); // 'websocket' | 'polling' | 'connecting'
+  const wsRef = useRef(null);
+  const pollIvRef = useRef(null);
 
   useEffect(() => {
     if (!testId) return;
     let alive = true;
-    const fetchData = async () => {
-      try {
-        const { data } = await adminApi().get(`/admin/tests/${testId}/live-progress`);
-        if (alive) { setData(data); setLastUpdate(new Date()); }
-      } catch (e) {}
+
+    const startPolling = () => {
+      if (pollIvRef.current) return;
+      setTransport("polling");
+      const fetchData = async () => {
+        try {
+          const { data } = await adminApi().get(`/admin/tests/${testId}/live-progress`);
+          if (alive) { setData(data); setLastUpdate(new Date()); }
+        } catch (e) {}
+      };
+      fetchData();
+      pollIvRef.current = setInterval(fetchData, 4000);
     };
-    fetchData();
-    if (!autoRefresh) return () => { alive = false; };
-    const iv = setInterval(fetchData, 4000);
-    return () => { alive = false; clearInterval(iv); };
+
+    const stopPolling = () => {
+      if (pollIvRef.current) { clearInterval(pollIvRef.current); pollIvRef.current = null; }
+    };
+
+    if (!autoRefresh) {
+      stopPolling();
+      if (wsRef.current) { try { wsRef.current.close(); } catch (e) {} wsRef.current = null; }
+      return () => { alive = false; };
+    }
+
+    // Try WebSocket first
+    const token = localStorage.getItem("himt_admin_token");
+    if (!token) {
+      startPolling();
+      return () => { alive = false; stopPolling(); };
+    }
+
+    try {
+      const wsBase = API.replace(/^http/, "ws").replace(/\/api$/, "");
+      const wsUrl = `${wsBase}/api/ws/admin/live-progress/${testId}?token=${encodeURIComponent(token)}`;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+      setTransport("connecting");
+
+      const fallbackTimer = setTimeout(() => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          try { ws.close(); } catch (e) {}
+          if (alive) startPolling();
+        }
+      }, 4000);
+
+      ws.onopen = () => { setTransport("websocket"); };
+      ws.onmessage = (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          if (alive) { setData(payload); setLastUpdate(new Date()); }
+        } catch (e) {}
+      };
+      ws.onerror = () => {};
+      ws.onclose = () => {
+        clearTimeout(fallbackTimer);
+        if (alive && autoRefresh) startPolling();
+      };
+
+      return () => {
+        alive = false;
+        clearTimeout(fallbackTimer);
+        try { ws.close(); } catch (e) {}
+        wsRef.current = null;
+        stopPolling();
+      };
+    } catch (e) {
+      startPolling();
+      return () => { alive = false; stopPolling(); };
+    }
   }, [testId, autoRefresh]);
 
   if (!testId) return <EmptyState title="Select a test" desc="Pick an active test above." />;
@@ -977,6 +1055,18 @@ function LiveMonitorPanel({ testId }) {
           <Badge className="rounded-sm bg-slate-200 text-slate-700 hover:bg-slate-200">{submitted.length} Submitted</Badge>
         </div>
         <div className="flex items-center gap-3 text-xs font-mono text-slate-500">
+          {transport === "websocket" && (
+            <span className="flex items-center gap-1 text-emerald-600" data-testid="live-transport-ws">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 recording-pulse inline-block" />
+              WS · Real-time
+            </span>
+          )}
+          {transport === "polling" && (
+            <span className="text-amber-600" data-testid="live-transport-poll">Polling · 4s</span>
+          )}
+          {transport === "connecting" && (
+            <span className="text-slate-400" data-testid="live-transport-connecting">Connecting…</span>
+          )}
           {lastUpdate && <span>Updated {fmtISTTime(lastUpdate.toISOString())} IST</span>}
           <Button variant="outline" size="sm" onClick={() => setAutoRefresh(!autoRefresh)} className="rounded-sm" data-testid="toggle-autorefresh-btn">
             {autoRefresh ? "Pause" : "Resume"} Auto-refresh

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { studentApi } from "../lib/api";
-import { getCamMicStream, getScreenStream, pickMime, ChunkedRecorder, VAD, stopAllTracks } from "../lib/media";
+import { getCamMicStream, getScreenStream, pickMime, ChunkedRecorder, VAD, stopAllTracks, createWatermarkedScreenStream } from "../lib/media";
 import { Button } from "../components/ui/button";
 import { Progress } from "../components/ui/progress";
 import { Logo, Overline, RecordingDot, VoiceWave } from "../components/himt/Primitives";
@@ -27,6 +27,7 @@ export default function LiveTest() {
   const camVideoRef = useRef(null);
   const camStreamRef = useRef(null);
   const screenStreamRef = useRef(null);
+  const watermarkedScreenRef = useRef(null);
   const webcamRecorderRef = useRef(null);
   const screenRecorderRef = useRef(null);
   const answerRecorderRef = useRef(null);
@@ -121,12 +122,26 @@ export default function LiveTest() {
         }
       }
 
-      // Screen recording — gated
+      // Screen recording — gated, with watermark overlay (Name · Student ID · IP)
       if (on("screen_recording")) {
         const scr = await getScreenStream();
         screenStreamRef.current = scr;
         scr.getVideoTracks()[0].onended = () => logEvent("fullscreen_exit", "high", "Screen share stopped");
-        const scrRec = new ChunkedRecorder(scr, pickMime(true));
+
+        // Fetch client IP for watermark (best-effort)
+        let clientIp = "";
+        try {
+          const { data: ci } = await api.get("/student/client-info");
+          clientIp = ci?.ip || "";
+        } catch (e) {}
+
+        const wm = createWatermarkedScreenStream(scr, {
+          name: attempt?.student_name || "",
+          id: attempt?.id?.slice(0, 8) || "",
+          ip: clientIp,
+        });
+        watermarkedScreenRef.current = wm;
+        const scrRec = new ChunkedRecorder(wm.stream, pickMime(true));
         scrRec.start();
         screenRecorderRef.current = scrRec;
       }
@@ -362,6 +377,9 @@ export default function LiveTest() {
 
       stopAllTracks(camStreamRef.current);
       stopAllTracks(screenStreamRef.current);
+      if (watermarkedScreenRef.current) {
+        try { watermarkedScreenRef.current.stop(); } catch (e) {}
+      }
       if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) {} }
       nav(`/exam/${token}/complete`);
     } catch (e) {

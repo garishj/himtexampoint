@@ -1,0 +1,155 @@
+<analysis>**original_problem_statement**: 
+Design a secure, web-based examination portal for maritime students (HIMT). The system replaces MCQs with a Real-time Voice-Response (RVR) model. Core requirements: 5-second rule to detect voice, concurrent streams (webcam, screen, audio), AI grading engine (Whisper + GPT-4o API) + Human evaluator, extensive proctoring (360 environment scan, ID OCR, lockdown browser, gaze tracking, audio fingerprinting, etc.), Admin portal (test configs, batch assignments, live monitoring, bulk CSV uploads), and scheduled testing.
+
+**User's preferred language**: English. (INSTRUCT NEXT AGENT: You MUST respond in English only).
+
+**what currently exists?**: 
+A fully functional React frontend and FastAPI backend. Admin dashboard features test creation, schedule mapping (IST timezones), proctoring feature toggles, batch management, bulk CSV upload/export for questions and users, and a Live Monitor to track active students. The student flow handles ID OCR verification, 360-degree environment checks, and the Live Test interface capturing webcam, screen, and audio. Background workers asynchronously grade spoken answers using the Emergent LLM key (Whisper for STT + GPT for semantic matching).
+
+**Last working item**:
+- **Last item agent was working**: Wiring the 9 admin proctoring toggles (Gaze detection, virtual camera, audio fingerprinting, ID OCR, 360 scan, screen/webcam recording, tab switch, fullscreen lockdown) directly into the student runtime ( & ) so they dynamically enable/disable based on the test configuration. 
+- **Status**: USER VERIFICATION PENDING
+- **Agent Testing Done**: Y (Linted and verified visually via screenshot, but full e2e missing).
+- **Which testing method agent to use?**: backend/frontend testing agent (Since these proctoring changes fundamentally alter the media and browser APIs used during the test flow, it needs rigorous testing).
+- **User Testing Done**: N
+
+**All Pending/In progress Issue list**:
+Issue 1: Validate Proctoring API Flow End-to-End
+  - Attempted fixes: Agent implemented  API for gaze,  for fingerprinting, and conditional media flows, but didn't run the E2E testing agent afterwards.
+  - Next debug checklist: Run testing agent to verify media stream teardowns, API request payloads during answer submission, and error handling for unsupported browser APIs. 
+  - Why fix this issue and what will be achieved with the fix?: Ensures no regressions occurred that could block students from attempting tests due to media permission or experimental API failures.
+  - Status: TESTING PENDING
+  - Is recurring issue? N
+  - Should Test frontend/backend/both after fix? Both
+  - Blocked on other issue: None
+
+Issue 2: Implement Watermarked Screen Recording
+  - Attempted fixes: None. Missed from the original PRD.
+  - Next debug checklist:  - Check how  is being handled. Consider drawing the screen stream + student ID/IP to a Canvas and recording the Canvas stream.
+  - Why fix this issue: Requested in initial PRD to prevent question bank sharing.
+  - Status: NOT STARTED
+  - Is recurring issue? N
+  - Should Test frontend/backend/both after fix? Frontend
+  - Blocked on other issue: None
+
+**In progress Task List**:
+None.
+
+**Upcoming and Future Tasks**:
+- P1: Implement live WebRTC or WebSocket streaming for the Live Monitor (instead of API polling) as suggested.
+- P1: Embed student’s Unique ID and IP address as a subtle watermark on the screen recording.
+- P2: Surface a proctoring severity score on the rank sheet combining the AI/Human grades with flagged violations.
+- P2: Schedule reminder email trigger (24h and 1h prior to test).
+
+**Completed work in this session**:
+- Initial Scaffold (React+FastAPI) (DONE)
+- AI Grading asynchronous worker via  (DONE)
+- Bulk Uploads (Questions, Users via CSV) (DONE)
+- Branding/Typography fixes & HIMT Logo placement (DONE)
+- Batch Assignment Logic (DONE)
+- Live Monitor tab in admin dashboard (DONE)
+- Test scheduling & Bulk Delete Invites (DONE)
+- IST Timezone conversions globally () (DONE)
+- Proctoring Toggles End-to-End Wiring (DONE)
+
+**Earlier issues found/mentioned but not fixed**:
+Issue 1: Watermarked Screen Recording (from PRD)
+- Debug checklist: Frontend  screen capture logic.
+- Why to solve this issue and what will be achieved with this? Essential for strict maritime test security to deter leaking of questions.
+- Should Test frontend/backend/both after fix: Frontend
+- Is recurring issue? N
+
+**Known issue recurrence from previous fork**:
+- Issue recurrence in previous fork: None (First run).
+- Recurrence count: 0
+- Status: NA
+
+**Code Architecture**:
+
+
+**Key Technical Concepts**:
+- Frontend: React.js, Shadcn UI, WebRTC (, ), Web Audio API (fingerprinting),  API (gaze tracking).
+- Backend: FastAPI, MongoDB (Motor Async), Pytest, FastAPI  +  (non-blocking LLM execution).
+- Auth: JWT-based admin and one-time token dispatch for students.
+- Timezones: Backend stores in UTC ISO. Frontend strictly converts/displays in IST via .
+
+**key DB schema**:
+- : id, title, scheduled_start, scheduled_end, duration_mins, allowed_batches, proctoring_config
+- : id, test_id, text, key_concepts
+- : id, test_id, batch, email, token, is_used
+- : id, test_id, token_id, status, ai_total_score, proctoring_flags
+
+**changes in tech stack**:
+- Added experimental Web APIs ( and ) in frontend for proctoring.
+
+**All files of reference**:
+- : Core routing, async grading, and DB operations.
+- : Contains , . MUST be used for all timestamp parsing.
+- : Most complex frontend file. Handles media loops, Voice Activity Detection, and proctoring payload dispatches.
+- : Hardware validation and OCR processing.
+
+**Areas that need refactoring**:
+-  is over 800 lines. The admin CRUD endpoints, student attempt endpoints, and async worker/LLM logic should be separated into a  directory if further complexity is added.
+
+**key api endpoints**:
+- : Accepts audio chunks, uses BackgroundTasks to call Whisper and GPT without blocking.
+- : Receives real-time proctoring violations.
+-  & : Handles CSV uploads.
+
+**Critical Info for New Agent**:
+- **Background Tasks**: AI Grading is executed using FastAPI's  and . Do NOT revert to synchronous waiting, as it triggers 120s timeouts on the frontend.
+- **Timezones**: ALL UI timestamps must be rendered using  methods to ensure they show in IST.
+- **Proctoring**: Frontend logic in  and  heavily depends on the boolean flags injected via .
+- **Database Rules**: Never return  from MongoDB directly.
+
+**documents and test reports created in this job**:
+- 
+- 
+- 
+- 
+- 
+
+**Last 10 User Messages and any pending HUMAN messages**:
+1. *User*: Start the task now (DONE)
+2. *User*: Selected options 1, 2.b, 3.c, 4.c, 5.a (DONE)
+3. *User*: Provided branding feedback: Add logo, professional dashboard, bulk uploads (CSV), prevent hanging (DONE)
+4. *User*: Typography adjustments, batch assignments, token excel download, live test progress window (DONE)
+5. *User*: Test to batch assignment required, fix typography caps (R, M, f) (DONE)
+6. *User*: Resend integration NOT required. Implement P1 (schedule timelines, proctoring elements selection), bulk delete invites, remove Emergent logo (DONE)
+7. *User*: All timings must be in Indian Time (IST) (DONE)
+8. *User*: Wire each proctoring toggle (P1) through to the student LiveTest runtime. (DONE)
+
+**Project Health Check**:
+- Broken: None apparent, but untested experimental proctoring APIs might break on non-Chrome browsers.
+- Mocked: Web FaceDetector API gracefully fails (mocked/bypassed) if the browser doesn't support it.
+
+**3rd Party Integrations**:
+- OpenAI GPT-4o (AI Grading) — uses Emergent LLM Key
+- OpenAI Whisper (Speech-to-Text) — uses Emergent LLM Key
+
+**Testing status**:
+- Testing agent used after significant changes: YES (iterations 1-3), but NO after Iteration 6 (Proctoring wires).
+- Troubleshoot agent used after agent stuck in loop: NO.
+- Test files created: .
+- Known regressions: None detected, but e2e test pending.
+
+**Credentials to test flow**:
+Admin:  / 
+
+**What agent forgot to execute**:
+- E2E  was skipped after heavily modifying media access layers () to wire the 9 proctoring toggles.
+- Watermarked screen recording implementation from original PRD (ID/IP overlay on video).
+
+**Debugging checklist for current issue**
+    Issue: Unverified proctoring media flows
+    Frontend files to check: 
+    - 
+    - 
+  
+    Backend files to check: 
+    -  (proctoring-event endpoint)
+
+    Database to check: 
+    -  (proctoring_config defaults)
+   
+    </analysis>

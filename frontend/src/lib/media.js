@@ -117,3 +117,94 @@ export function stopAllTracks(stream) {
   if (!stream) return;
   try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
 }
+
+/**
+ * Creates a watermarked video stream from the screen-share stream.
+ * Draws the screen content into a canvas at ~10fps and overlays a
+ * subtle diagonal repeating watermark with the student's name, ID and IP.
+ * Returns { stream, stop } — call stop() to cleanly tear down the render loop.
+ */
+export function createWatermarkedScreenStream(screenStream, { name, id, ip } = {}) {
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.srcObject = screenStream;
+
+  const canvas = document.createElement("canvas");
+  // Initial size; updated once video metadata loads
+  canvas.width = 1280;
+  canvas.height = 720;
+  const ctx = canvas.getContext("2d");
+
+  let rafHandle = null;
+  let running = true;
+
+  video.onloadedmetadata = () => {
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 720;
+    video.play().catch(() => {});
+  };
+
+  const wmLabel = [name, id, ip].filter(Boolean).join(" · ");
+  const fullLabel = `HIMT · ${wmLabel} · ${new Date().toLocaleDateString()}`;
+
+  const draw = () => {
+    if (!running) return;
+    try {
+      if (video.readyState >= 2 && video.videoWidth) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        // Diagonal tiled watermark
+        ctx.save();
+        ctx.globalAlpha = 0.11;
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeStyle = "#000000";
+        ctx.lineWidth = 1;
+        const fontSize = Math.max(14, Math.round(canvas.width / 90));
+        ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.textBaseline = "middle";
+        const stepX = Math.max(260, canvas.width / 4);
+        const stepY = Math.max(140, canvas.height / 5);
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate(-Math.PI / 7);
+        ctx.translate(-canvas.width, -canvas.height);
+        for (let y = 0; y < canvas.height * 2; y += stepY) {
+          for (let x = 0; x < canvas.width * 2; x += stepX) {
+            ctx.strokeText(fullLabel, x, y);
+            ctx.fillText(fullLabel, x, y);
+          }
+        }
+        ctx.restore();
+
+        // Opaque corner badge for tamper-evident identification
+        ctx.save();
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = "rgba(10,37,64,0.85)";
+        const badgeFont = Math.max(11, Math.round(canvas.width / 130));
+        ctx.font = `700 ${badgeFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        const txt = ` HIMT · ${wmLabel} · ${new Date().toLocaleTimeString()} `;
+        const metrics = ctx.measureText(txt);
+        const padY = Math.round(badgeFont * 1.8);
+        ctx.fillRect(8, canvas.height - padY - 8, metrics.width + 12, padY);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(txt, 14, canvas.height - padY / 2 - 8);
+        ctx.restore();
+      }
+    } catch (e) { /* drawImage before ready */ }
+    rafHandle = requestAnimationFrame(draw);
+  };
+  draw();
+
+  const stream = canvas.captureStream(10);
+  // Preserve any audio tracks from the original screen stream (if user opted in)
+  screenStream.getAudioTracks().forEach((t) => stream.addTrack(t));
+
+  return {
+    stream,
+    stop: () => {
+      running = false;
+      if (rafHandle) cancelAnimationFrame(rafHandle);
+      try { video.pause(); } catch (e) {}
+      try { video.srcObject = null; } catch (e) {}
+    },
+  };
+}

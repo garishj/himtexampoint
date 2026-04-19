@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import List, Optional, Literal
 from datetime import datetime, timezone, timedelta
 
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form, Query, Header, Response, BackgroundTasks
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form, Query, Header, Response, BackgroundTasks, WebSocket, WebSocketDisconnect, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -503,48 +503,7 @@ async def export_invites_csv(test_id: str, request_host: Optional[str] = Query(N
 @api.get("/admin/tests/{test_id}/live-progress")
 async def test_live_progress(test_id: str, admin=Depends(require_admin)):
     """Return current in-progress / recently-submitted attempts for a test, for the live monitor."""
-    from datetime import timedelta as _td
-    attempts = await db.attempts.find(
-        {"test_id": test_id, "status": {"$in": ["in_progress", "grading", "submitted"]}},
-        {"_id": 0},
-    ).sort("started_at", -1).to_list(500)
-
-    now = datetime.now(timezone.utc)
-    rows = []
-    for a in attempts:
-        started = a.get("started_at")
-        last = a.get("last_activity_at") or started
-        answered = await db.answers.count_documents({"attempt_id": a["id"]})
-        try:
-            started_dt = datetime.fromisoformat(started.replace("Z", "+00:00")) if started else None
-            last_dt = datetime.fromisoformat(last.replace("Z", "+00:00")) if last else None
-        except Exception:
-            started_dt = last_dt = None
-        elapsed = int((now - started_dt).total_seconds()) if started_dt else 0
-        seconds_since_activity = int((now - last_dt).total_seconds()) if last_dt else 0
-        rows.append({
-            "attempt_id": a["id"],
-            "student_name": a.get("student_name"),
-            "email": a.get("student_email"),
-            "batch": a.get("batch"),
-            "status": a.get("status"),
-            "current_question_index": a.get("current_question_index", 0),
-            "total_questions": len(a.get("question_ids", [])),
-            "answered_count": answered,
-            "elapsed_seconds": elapsed,
-            "seconds_since_activity": seconds_since_activity,
-            "proctoring_flags_count": len(a.get("proctoring_flags") or []),
-            "id_verified": (a.get("id_ocr") or {}).get("verified", False),
-            "started_at": started,
-            "last_activity_at": last,
-        })
-    return {
-        "test_id": test_id,
-        "active_count": sum(1 for r in rows if r["status"] == "in_progress"),
-        "grading_count": sum(1 for r in rows if r["status"] == "grading"),
-        "submitted_count": sum(1 for r in rows if r["status"] == "submitted"),
-        "rows": rows,
-    }
+    return await _build_live_progress(test_id)
 
 
 @api.post("/student/attempt/{attempt_id}/heartbeat")
@@ -561,6 +520,14 @@ async def attempt_heartbeat(
         update["current_question_index"] = int(body["current_question_index"])
     await db.attempts.update_one({"id": attempt_id}, {"$set": update})
     return {"ok": True}
+
+
+@api.get("/student/client-info")
+async def student_client_info(request: Request, student=Depends(require_student)):
+    """Returns client IP for watermarking the screen recording."""
+    fwd = request.headers.get("x-forwarded-for") or ""
+    ip = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "0.0.0.0")
+    return {"ip": ip, "student_id": student.get("sub"), "name": student.get("name", "")}
 
 
 # ---------- Student: verify token + start attempt ----------
@@ -1063,8 +1030,20 @@ async def regrade_ai(attempt_id: str, background_tasks: BackgroundTasks, admin=D
 @api.get("/admin/tests/{test_id}/ranksheet")
 async def ranksheet(test_id: str, admin=Depends(require_admin)):
     attempts = await db.attempts.find({"test_id": test_id}, {"_id": 0}).to_list(500)
+    sev_map = {"low": 1, "medium": 2, "high": 3}
     rows = []
     for a in attempts:
+        flags = a.get("proctoring_flags") or []
+        sev_score = sum(sev_map.get((f or {}).get("severity", "medium"), 2) for f in flags)
+        high_count = sum(1 for f in flags if (f or {}).get("severity") == "high")
+        # Integrity: deduct proportional to severity, cap at -20%
+        max_possible = a.get("max_possible_score") or 1
+        final = a.get("final_score")
+        integrity_penalty = min(20.0, sev_score * 1.5)  # percentage points
+        integrity_final = None
+        if final is not None:
+            penalty_pts = (final * integrity_penalty) / 100.0
+            integrity_final = round(max(0.0, final - penalty_pts), 2)
         rows.append({
             "attempt_id": a["id"],
             "student_name": a["student_name"],
@@ -1072,14 +1051,24 @@ async def ranksheet(test_id: str, admin=Depends(require_admin)):
             "status": a["status"],
             "ai_score": a.get("ai_total_score"),
             "human_score": a.get("human_total_score"),
-            "final_score": a.get("final_score"),
-            "max_possible": a.get("max_possible_score"),
-            "proctoring_flags_count": len(a.get("proctoring_flags") or []),
+            "final_score": final,
+            "max_possible": max_possible,
+            "proctoring_flags_count": len(flags),
+            "proctoring_severity_score": sev_score,
+            "proctoring_high_count": high_count,
+            "integrity_penalty_pct": round(integrity_penalty, 1),
+            "integrity_adjusted_score": integrity_final,
             "submitted_at": a.get("submitted_at"),
         })
-    rows.sort(key=lambda r: (r["final_score"] is not None, r["final_score"] or 0), reverse=True)
+    rows.sort(
+        key=lambda r: (
+            r["integrity_adjusted_score"] is not None,
+            r["integrity_adjusted_score"] if r["integrity_adjusted_score"] is not None else -1,
+        ),
+        reverse=True,
+    )
     for i, r in enumerate(rows, 1):
-        r["rank"] = i if r["final_score"] is not None else None
+        r["rank"] = i if r["integrity_adjusted_score"] is not None else None
     return {"test_id": test_id, "rows": rows}
 
 
@@ -1122,6 +1111,84 @@ async def admin_health(admin=Depends(require_admin)):
 @api.get("/")
 async def root():
     return {"service": "HIMT Assessment API", "status": "ok"}
+
+
+async def _build_live_progress(test_id: str) -> dict:
+    """Shared live-progress payload used by REST and WebSocket."""
+    attempts = await db.attempts.find(
+        {"test_id": test_id, "status": {"$in": ["in_progress", "grading", "submitted"]}},
+        {"_id": 0},
+    ).sort("started_at", -1).to_list(500)
+    now = datetime.now(timezone.utc)
+    rows = []
+    for a in attempts:
+        started = a.get("started_at")
+        last = a.get("last_activity_at") or started
+        answered = await db.answers.count_documents({"attempt_id": a["id"]})
+        try:
+            started_dt = datetime.fromisoformat(started.replace("Z", "+00:00")) if started else None
+            last_dt = datetime.fromisoformat(last.replace("Z", "+00:00")) if last else None
+        except Exception:
+            started_dt = last_dt = None
+        elapsed = int((now - started_dt).total_seconds()) if started_dt else 0
+        seconds_since_activity = int((now - last_dt).total_seconds()) if last_dt else 0
+        rows.append({
+            "attempt_id": a["id"],
+            "student_name": a.get("student_name"),
+            "email": a.get("student_email"),
+            "batch": a.get("batch"),
+            "status": a.get("status"),
+            "current_question_index": a.get("current_question_index", 0),
+            "total_questions": len(a.get("question_ids", [])),
+            "answered_count": answered,
+            "elapsed_seconds": elapsed,
+            "seconds_since_activity": seconds_since_activity,
+            "proctoring_flags_count": len(a.get("proctoring_flags") or []),
+            "id_verified": (a.get("id_ocr") or {}).get("verified", False),
+            "started_at": started,
+            "last_activity_at": last,
+        })
+    return {
+        "test_id": test_id,
+        "active_count": sum(1 for r in rows if r["status"] == "in_progress"),
+        "grading_count": sum(1 for r in rows if r["status"] == "grading"),
+        "submitted_count": sum(1 for r in rows if r["status"] == "submitted"),
+        "rows": rows,
+        "server_time": now_iso(),
+    }
+
+
+@app.websocket("/api/ws/admin/live-progress/{test_id}")
+async def ws_live_progress(websocket: WebSocket, test_id: str, token: str = Query(...)):
+    """Admin WebSocket that pushes live-progress every 2.5s. Auth via ?token=<admin_jwt>."""
+    try:
+        p = decode_token(token)
+        if p.get("role") != "admin":
+            await websocket.close(code=4403)
+            return
+        admin = await db.admins.find_one({"id": p["sub"]})
+        if not admin:
+            await websocket.close(code=4401)
+            return
+    except HTTPException:
+        await websocket.close(code=4401)
+        return
+
+    await websocket.accept()
+    import asyncio as _asyncio
+    try:
+        while True:
+            payload = await _build_live_progress(test_id)
+            await websocket.send_json(payload)
+            await _asyncio.sleep(2.5)
+    except WebSocketDisconnect:
+        return
+    except Exception as e:
+        logger.error(f"WS live-progress error: {e}")
+        try:
+            await websocket.close()
+        except Exception:
+            pass
 
 
 app.include_router(api)
