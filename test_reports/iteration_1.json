@@ -1,0 +1,46 @@
+{
+  "summary": "First-pass e2e testing for HIMT Oral Assessment Platform. Backend pytest suite (24 tests across admin auth, tests/questions/invites CRUD, student verify/attempt/answer/proctoring/submit flows, admin grading + ranksheet, auth guards, one-time-use). Frontend smoke-tested landing, admin login, dashboard tabs, StudentGate, and EnvironmentCheck via Playwright. 20/24 backend tests pass; 4 failures all cascade from /submit endpoint timing out due to synchronous AI grading + upstream 502 retries exceeding ingress timeout (~2 min).",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/student/attempt/{id}/submit", "issue": "Synchronous AI grading blocks the request. emergentintegrations litellm retries on upstream 502s cause per-answer grading to take ~2 minutes; with N answers the ingress (cloud) terminates the request with 502 'preview not responding' before completion. Student-submit flow therefore intermittently fails end-to-end even though downstream DB state is partially updated. Should be moved to a BackgroundTask/queue so /submit returns immediately (status='grading_in_progress') and answers are graded asynchronously; clients should poll.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/student/attempt/{id}/answer", "issue": "Whisper transcription errors on invalid audio bytes are stored as transcription text '[transcription error: ...]' and later graded 0.0. Fine for robustness but the ai_feedback should call this out more clearly."},
+      {"endpoint": "POST /api/student/attempt/start", "issue": "Returns existing attempt when token already used — good — but response contains full attempt object with possibly stale grading. Fine for v1."},
+      {"endpoint": "GET /api/admin/tests/{id}/ranksheet", "issue": "Sort key uses `(r['final_score'] is not None, r['final_score'] or 0)` — attempts without final score still receive a dense rank depending on insertion order; rank is intentionally None for ungraded, OK."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "AdminLogin", "issues": ["Demo credentials visible on the login card — convenient for testing but should be hidden in production."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Offload AI grading in POST /api/student/attempt/{id}/submit to FastAPI BackgroundTasks (or async task queue) so the request returns within seconds. Update frontend /exam/{jwt}/complete to poll attempt status.",
+    "Consider reducing litellm/openai client retries (e.g., max_retries=1) to fail faster when upstream LLM gateway returns 502.",
+    "Hide demo credentials panel in AdminLogin for non-dev builds."
+  ],
+  "critical_code_review_comments": [
+    "server.py is ~760 lines; consider splitting into routers/admin.py, routers/student.py, services/grading.py, services/storage.py to stay under 700 LOC per module.",
+    "submit_attempt awaits _grade_answer in a loop — could be parallelized with asyncio.gather if kept synchronous.",
+    "Duplicate JSON-extraction code `re.search(r'\\{.*\\}', out, re.DOTALL)` appears in OCR and grading — extract helper.",
+    "CORS middleware is added AFTER app.include_router(api); works due to Starlette wrapping but conventionally added before routers.",
+    "EMERGENT_LLM_KEY absence is not validated at startup — endpoints silently degrade to error strings."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py"
+  ],
+  "success_rate": {"backend": "83% (20/24)", "frontend": "100% (landing, admin login, dashboard, 5 tabs, student gate, env-check all render with data-testids)"},
+  "test_credentials": "admin@himt.edu / himt12345 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Created ~5 TEST_RVR_* tests + 1 UI smoke invite during testing. Cleanup fixture deletes the last test; others remain visible in admin dashboard.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend suite at /app/backend/tests/backend_test.py is session-scoped and session fixtures cascade: if admin_token or created_test fails, everything downstream fails. The 4 failing tests (test_submit_attempt, test_admin_get_attempt, test_human_grade, test_ranksheet) all block on the /submit endpoint; once that endpoint is fixed (async grading), rerun the whole suite. Frontend LiveTest recording was NOT exercised (requires camera/mic/screen permission which Playwright cannot grant). Use the /exam/{jwt} flow through EnvironmentCheck; data-testids in EnvironmentCheck are: enable-cam-btn, id-upload-input, scan-front-btn, scan-left-btn, scan-right-btn, scan-behind-btn, proceed-to-test-btn. Dashboard tabs: tab-tests, tab-questions, tab-invites, tab-attempts, tab-rank.",
+  "rca of the issue": "ROOT CAUSE of the 4 failing backend tests: POST /api/student/attempt/{id}/submit runs _grade_answer sequentially for each answer. _grade_answer calls LlmChat.send_message on gpt-5.1 via emergent LLM gateway; the gateway occasionally returns 502 BadGateway, and litellm's default client retries up to 3 times with backoff → ~2 minutes per answer. With 2 answers the endpoint blocks ~4 min, but the Kubernetes ingress terminates the request at ~120s with 502 'The preview environment is not responding'. Pytest reads this as HTTP 502/ReadTimeout and the test fails. Reproduction: POST /api/admin/login → create test + 2 questions → invite → start attempt → submit 2 answers → POST /submit → observe ~120s 502. MITIGATION: wrap grading in BackgroundTasks (return 202 immediately), or reduce litellm retries to 1 with short backoff, or grade answers in parallel via asyncio.gather."
+}

@@ -1,89 +1,759 @@
-from fastapi import FastAPI, APIRouter
+"""HIMT — Secure Oral Assessment Platform backend."""
+import os
+import uuid
+import io
+import bcrypt
+import jwt as pyjwt
+import logging
+from pathlib import Path
+from typing import List, Optional, Literal
+from datetime import datetime, timezone, timedelta
+
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form, Query, Header, Response
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import logging
-from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
+from pydantic import BaseModel, Field, EmailStr, ConfigDict
+
+from emergentintegrations.llm.openai import OpenAISpeechToText
+from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
+
+from storage import put_object, get_object, init_storage
 
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+MONGO_URL = os.environ["MONGO_URL"]
+DB_NAME = os.environ["DB_NAME"]
+EMERGENT_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
+JWT_SECRET = os.environ.get("JWT_SECRET", "dev-secret")
+APP_NAME = os.environ.get("APP_NAME", "himt")
+ADMIN_SEED_EMAIL = os.environ.get("ADMIN_SEED_EMAIL", "admin@himt.edu")
+ADMIN_SEED_PASSWORD = os.environ.get("ADMIN_SEED_PASSWORD", "himt12345")
 
-# Create the main app without a prefix
-app = FastAPI()
+client = AsyncIOMotorClient(MONGO_URL)
+db = client[DB_NAME]
 
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+logger = logging.getLogger("himt")
+
+app = FastAPI(title="HIMT Assessment API")
+api = APIRouter(prefix="/api")
+bearer = HTTPBearer(auto_error=False)
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+# ---------- Helpers ----------
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
+def hash_pwd(pwd: str) -> str:
+    return bcrypt.hashpw(pwd.encode(), bcrypt.gensalt()).decode()
+
+
+def check_pwd(pwd: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(pwd.encode(), hashed.encode())
+    except Exception:
+        return False
+
+
+def make_token(payload: dict, hours: int = 24) -> str:
+    payload = {**payload, "exp": datetime.now(timezone.utc) + timedelta(hours=hours)}
+    return pyjwt.encode(payload, JWT_SECRET, algorithm="HS256")
+
+
+def decode_token(token: str) -> dict:
+    try:
+        return pyjwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+    except pyjwt.ExpiredSignatureError:
+        raise HTTPException(401, "Token expired")
+    except pyjwt.InvalidTokenError:
+        raise HTTPException(401, "Invalid token")
+
+
+async def require_admin(creds: HTTPAuthorizationCredentials = Depends(bearer)) -> dict:
+    if not creds:
+        raise HTTPException(401, "Missing auth")
+    p = decode_token(creds.credentials)
+    if p.get("role") != "admin":
+        raise HTTPException(403, "Admin only")
+    admin = await db.admins.find_one({"id": p["sub"]}, {"_id": 0, "password_hash": 0})
+    if not admin:
+        raise HTTPException(401, "Admin not found")
+    return admin
+
+
+async def require_student(creds: HTTPAuthorizationCredentials = Depends(bearer)) -> dict:
+    if not creds:
+        raise HTTPException(401, "Missing auth")
+    p = decode_token(creds.credentials)
+    if p.get("role") != "student":
+        raise HTTPException(403, "Student only")
+    return p
+
+
+# ---------- Pydantic Models ----------
+class AdminLoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class AdminOut(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    email: str
+    name: str
+
+
+class TestIn(BaseModel):
+    title: str
+    description: str = ""
+    question_count: int = 5
+    ttr_seconds: int = 5  # time-to-response (voice must start within)
+    answer_duration_seconds: int = 30  # max answer duration
+    total_duration_minutes: int = 30
+    proctoring_enabled: bool = True
+
+
+class QuestionIn(BaseModel):
+    text: str
+    key_concepts: List[str] = []
+    ideal_answer: str = ""
+    max_score: float = 10.0
+
+
+class InviteIn(BaseModel):
+    email: EmailStr
+    student_name: str
+
+
+class HumanGradeIn(BaseModel):
+    scores: dict  # {answer_id: score}
+    feedback: Optional[dict] = None  # {answer_id: text}
+
+
+class ProctoringEventIn(BaseModel):
+    type: Literal["tab_switch", "gaze_away", "secondary_voice", "virtual_camera", "fullscreen_exit", "window_blur"]
+    severity: Literal["low", "medium", "high"] = "medium"
+    details: str = ""
+
+
+# ---------- Startup: seed admin, init storage ----------
+@app.on_event("startup")
+async def on_startup():
+    try:
+        init_storage()
+    except Exception as e:
+        logger.error(f"Storage init failed: {e}")
+
+    existing = await db.admins.find_one({"email": ADMIN_SEED_EMAIL.lower()})
+    if not existing:
+        await db.admins.insert_one({
+            "id": str(uuid.uuid4()),
+            "email": ADMIN_SEED_EMAIL.lower(),
+            "password_hash": hash_pwd(ADMIN_SEED_PASSWORD),
+            "name": "HIMT Admin",
+            "created_at": now_iso(),
+        })
+        logger.info(f"Seeded admin {ADMIN_SEED_EMAIL}")
+
+    await db.tokens.create_index("jwt", unique=True)
+    await db.tests.create_index("id", unique=True)
+    await db.questions.create_index("id", unique=True)
+    await db.attempts.create_index("id", unique=True)
+
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    client.close()
+
+
+# ---------- Admin Auth ----------
+@api.post("/admin/login")
+async def admin_login(body: AdminLoginIn):
+    admin = await db.admins.find_one({"email": body.email.lower()})
+    if not admin or not check_pwd(body.password, admin["password_hash"]):
+        raise HTTPException(401, "Invalid credentials")
+    token = make_token({"sub": admin["id"], "role": "admin", "email": admin["email"]}, hours=24)
+    return {
+        "token": token,
+        "admin": {"id": admin["id"], "email": admin["email"], "name": admin["name"]},
+    }
+
+
+@api.get("/admin/me")
+async def admin_me(admin=Depends(require_admin)):
+    return admin
+
+
+# ---------- Tests ----------
+@api.post("/admin/tests")
+async def create_test(body: TestIn, admin=Depends(require_admin)):
+    doc = {
+        "id": str(uuid.uuid4()),
+        "created_by": admin["id"],
+        "created_at": now_iso(),
+        "is_active": True,
+        **body.model_dump(),
+    }
+    await db.tests.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/admin/tests")
+async def list_tests(admin=Depends(require_admin)):
+    tests = await db.tests.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    for t in tests:
+        t["question_count_actual"] = await db.questions.count_documents({"test_id": t["id"]})
+        t["attempts_count"] = await db.attempts.count_documents({"test_id": t["id"]})
+    return tests
+
+
+@api.get("/admin/tests/{test_id}")
+async def get_test(test_id: str, admin=Depends(require_admin)):
+    t = await db.tests.find_one({"id": test_id}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    return t
+
+
+@api.patch("/admin/tests/{test_id}")
+async def update_test(test_id: str, body: TestIn, admin=Depends(require_admin)):
+    await db.tests.update_one({"id": test_id}, {"$set": body.model_dump()})
+    return await db.tests.find_one({"id": test_id}, {"_id": 0})
+
+
+@api.delete("/admin/tests/{test_id}")
+async def delete_test(test_id: str, admin=Depends(require_admin)):
+    await db.tests.delete_one({"id": test_id})
+    await db.questions.delete_many({"test_id": test_id})
+    return {"ok": True}
+
+
+# ---------- Questions ----------
+@api.post("/admin/tests/{test_id}/questions")
+async def add_question(test_id: str, body: QuestionIn, admin=Depends(require_admin)):
+    t = await db.tests.find_one({"id": test_id})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    doc = {"id": str(uuid.uuid4()), "test_id": test_id, "created_at": now_iso(), **body.model_dump()}
+    await db.questions.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/admin/tests/{test_id}/questions")
+async def list_questions(test_id: str, admin=Depends(require_admin)):
+    return await db.questions.find({"test_id": test_id}, {"_id": 0}).to_list(500)
+
+
+@api.patch("/admin/questions/{qid}")
+async def update_question(qid: str, body: QuestionIn, admin=Depends(require_admin)):
+    await db.questions.update_one({"id": qid}, {"$set": body.model_dump()})
+    return await db.questions.find_one({"id": qid}, {"_id": 0})
+
+
+@api.delete("/admin/questions/{qid}")
+async def delete_question(qid: str, admin=Depends(require_admin)):
+    await db.questions.delete_one({"id": qid})
+    return {"ok": True}
+
+
+# ---------- Invites (one-time JWT links) ----------
+@api.post("/admin/tests/{test_id}/invite")
+async def create_invite(test_id: str, body: InviteIn, admin=Depends(require_admin)):
+    t = await db.tests.find_one({"id": test_id})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    token_id = str(uuid.uuid4())
+    jwt_token = make_token(
+        {"sub": token_id, "role": "student", "email": body.email.lower(), "test_id": test_id, "name": body.student_name},
+        hours=72,
+    )
+    doc = {
+        "id": token_id,
+        "jwt": jwt_token,
+        "email": body.email.lower(),
+        "student_name": body.student_name,
+        "test_id": test_id,
+        "is_used": False,
+        "used_at": None,
+        "created_at": now_iso(),
+        "expires_at": (datetime.now(timezone.utc) + timedelta(hours=72)).isoformat(),
+    }
+    await db.tokens.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/admin/tests/{test_id}/invites")
+async def list_invites(test_id: str, admin=Depends(require_admin)):
+    return await db.tokens.find({"test_id": test_id}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+
+# ---------- Student: verify token + start attempt ----------
+@api.post("/student/verify")
+async def student_verify(body: dict):
+    token = body.get("token", "")
+    p = decode_token(token)
+    if p.get("role") != "student":
+        raise HTTPException(401, "Invalid token")
+    rec = await db.tokens.find_one({"id": p["sub"]}, {"_id": 0})
+    if not rec:
+        raise HTTPException(404, "Token record not found")
+    test = await db.tests.find_one({"id": rec["test_id"]}, {"_id": 0})
+    if not test:
+        raise HTTPException(404, "Test not found")
+    # Check if attempt exists
+    attempt = await db.attempts.find_one({"token_id": p["sub"]}, {"_id": 0})
+    return {
+        "token": token,
+        "email": rec["email"],
+        "student_name": rec["student_name"],
+        "test": test,
+        "is_used": rec["is_used"],
+        "attempt_status": attempt["status"] if attempt else None,
+        "attempt_id": attempt["id"] if attempt else None,
+    }
+
+
+@api.post("/student/attempt/start")
+async def start_attempt(student=Depends(require_student)):
+    rec = await db.tokens.find_one({"id": student["sub"]})
+    if not rec:
+        raise HTTPException(404, "Invalid invite")
+    if rec["is_used"]:
+        existing = await db.attempts.find_one({"token_id": student["sub"]}, {"_id": 0})
+        if existing:
+            return existing
+        raise HTTPException(403, "Token already used")
+
+    test = await db.tests.find_one({"id": rec["test_id"]}, {"_id": 0})
+    questions = await db.questions.find({"test_id": rec["test_id"]}, {"_id": 0}).to_list(500)
+    qlimit = min(test["question_count"], len(questions))
+    selected = questions[:qlimit]
+
+    attempt = {
+        "id": str(uuid.uuid4()),
+        "token_id": student["sub"],
+        "test_id": rec["test_id"],
+        "student_email": rec["email"],
+        "student_name": rec["student_name"],
+        "question_ids": [q["id"] for q in selected],
+        "status": "in_progress",
+        "started_at": now_iso(),
+        "submitted_at": None,
+        "id_card_path": None,
+        "env_scan_paths": [],
+        "webcam_recording_path": None,
+        "screen_recording_path": None,
+        "proctoring_flags": [],
+        "ai_total_score": None,
+        "human_total_score": None,
+        "final_score": None,
+        "max_possible_score": sum(q.get("max_score", 10) for q in selected),
+    }
+    await db.attempts.insert_one(attempt)
+    await db.tokens.update_one({"id": student["sub"]}, {"$set": {"is_used": True, "used_at": now_iso()}})
+    attempt.pop("_id", None)
+    return attempt
+
+
+@api.get("/student/attempt/{attempt_id}")
+async def get_attempt_student(attempt_id: str, student=Depends(require_student)):
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]}, {"_id": 0})
+    if not a:
+        raise HTTPException(404, "Not found")
+    # Return questions (without key_concepts/ideal_answer)
+    qs = await db.questions.find(
+        {"id": {"$in": a["question_ids"]}}, {"_id": 0, "key_concepts": 0, "ideal_answer": 0}
+    ).to_list(500)
+    # preserve order
+    qs_by_id = {q["id"]: q for q in qs}
+    a["questions"] = [qs_by_id[qid] for qid in a["question_ids"] if qid in qs_by_id]
+    test = await db.tests.find_one({"id": a["test_id"]}, {"_id": 0})
+    a["test"] = test
+    return a
+
+
+# ---------- File upload helpers ----------
+async def _save_upload(file: UploadFile, sub: str, attempt_id: str) -> dict:
+    data = await file.read()
+    ext = (file.filename.rsplit(".", 1)[-1] if file.filename and "." in file.filename else "bin").lower()
+    fid = str(uuid.uuid4())
+    path = f"{APP_NAME}/{sub}/{attempt_id}/{fid}.{ext}"
+    put_object(path, data, file.content_type or "application/octet-stream")
+    rec = {
+        "id": fid,
+        "storage_path": path,
+        "original_filename": file.filename,
+        "content_type": file.content_type or "application/octet-stream",
+        "size": len(data),
+        "attempt_id": attempt_id,
+        "is_deleted": False,
+        "created_at": now_iso(),
+    }
+    await db.files.insert_one(rec)
+    rec.pop("_id", None)
+    return rec
+
+
+@api.post("/student/attempt/{attempt_id}/id-card")
+async def upload_id_card(attempt_id: str, file: UploadFile = File(...), student=Depends(require_student)):
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+    rec = await _save_upload(file, "id-cards", attempt_id)
+
+    # Run OCR via GPT-4o Vision
+    ocr_result = {"name": None, "id_number": None, "raw": None, "verified": False}
+    try:
+        data, _ = get_object(rec["storage_path"])
+        import base64
+        b64 = base64.b64encode(data).decode()
+        chat = LlmChat(
+            api_key=EMERGENT_KEY,
+            session_id=f"ocr-{attempt_id}",
+            system_message="You are an OCR assistant. Extract student ID card details and return JSON only.",
+        ).with_model("openai", "gpt-4o")
+        msg = UserMessage(
+            text=(
+                "Extract the student's full name and ID/roll number from this ID card image. "
+                "Return strict JSON: {\"name\": \"...\", \"id_number\": \"...\", \"notes\": \"...\"}. "
+                "If not visible, use null."
+            ),
+            file_contents=[ImageContent(image_base64=b64)],
+        )
+        out = await chat.send_message(msg)
+        ocr_result["raw"] = out
+        import json
+        import re
+        m = re.search(r"\{.*\}", out, re.DOTALL)
+        if m:
+            parsed = json.loads(m.group(0))
+            ocr_result["name"] = parsed.get("name")
+            ocr_result["id_number"] = parsed.get("id_number")
+            # Simple verification: name contains student name token
+            if ocr_result["name"] and a["student_name"]:
+                ocr_result["verified"] = any(
+                    tok.lower() in ocr_result["name"].lower()
+                    for tok in a["student_name"].split() if len(tok) > 2
+                )
+    except Exception as e:
+        logger.error(f"OCR failed: {e}")
+        ocr_result["error"] = str(e)
+
+    await db.attempts.update_one(
+        {"id": attempt_id},
+        {"$set": {"id_card_path": rec["storage_path"], "id_ocr": ocr_result}},
+    )
+    return {"file": rec, "ocr": ocr_result}
+
+
+@api.post("/student/attempt/{attempt_id}/env-scan")
+async def upload_env_scan(
+    attempt_id: str,
+    direction: str = Form(...),
+    file: UploadFile = File(...),
+    student=Depends(require_student),
+):
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+    rec = await _save_upload(file, "env-scans", attempt_id)
+    entry = {"direction": direction, "storage_path": rec["storage_path"], "at": now_iso()}
+    await db.attempts.update_one({"id": attempt_id}, {"$push": {"env_scan_paths": entry}})
+    return rec
+
+
+@api.post("/student/attempt/{attempt_id}/answer")
+async def submit_answer(
+    attempt_id: str,
+    question_id: str = Form(...),
+    skipped: str = Form("false"),
+    duration_seconds: float = Form(0),
+    file: Optional[UploadFile] = File(None),
+    student=Depends(require_student),
+):
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+    q = await db.questions.find_one({"id": question_id}, {"_id": 0})
+    if not q:
+        raise HTTPException(404, "Question not found")
+
+    skipped_bool = str(skipped).lower() == "true"
+    audio_rec = None
+    transcription = ""
+    if file and not skipped_bool:
+        audio_rec = await _save_upload(file, "answers", attempt_id)
+        # Transcribe
+        try:
+            stt = OpenAISpeechToText(api_key=EMERGENT_KEY)
+            data, ct = get_object(audio_rec["storage_path"])
+            # whisper accepts webm, mp3, etc.
+            buf = io.BytesIO(data)
+            ext = audio_rec["original_filename"].rsplit(".", 1)[-1] if audio_rec["original_filename"] and "." in audio_rec["original_filename"] else "webm"
+            buf.name = f"answer.{ext}"
+            resp = await stt.transcribe(
+                file=buf, model="whisper-1", response_format="text",
+                prompt="Maritime DNS sponsorship oral exam. Indian English accent. Technical terms."
+            )
+            transcription = resp if isinstance(resp, str) else getattr(resp, "text", str(resp))
+        except Exception as e:
+            logger.error(f"Transcription failed: {e}")
+            transcription = f"[transcription error: {e}]"
+
+    ans_doc = {
+        "id": str(uuid.uuid4()),
+        "attempt_id": attempt_id,
+        "question_id": question_id,
+        "question_text": q["text"],
+        "key_concepts": q.get("key_concepts", []),
+        "audio_path": audio_rec["storage_path"] if audio_rec else None,
+        "transcription": transcription,
+        "skipped": skipped_bool,
+        "duration_seconds": duration_seconds,
+        "ai_score": None,
+        "ai_feedback": None,
+        "human_score": None,
+        "human_feedback": None,
+        "max_score": q.get("max_score", 10),
+        "recorded_at": now_iso(),
+    }
+    await db.answers.insert_one(ans_doc)
+    ans_doc.pop("_id", None)
+    return ans_doc
+
+
+@api.post("/student/attempt/{attempt_id}/recording")
+async def upload_main_recording(
+    attempt_id: str,
+    kind: str = Form(...),  # 'webcam' or 'screen'
+    file: UploadFile = File(...),
+    student=Depends(require_student),
+):
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+    rec = await _save_upload(file, f"recordings-{kind}", attempt_id)
+    field = "webcam_recording_path" if kind == "webcam" else "screen_recording_path"
+    await db.attempts.update_one({"id": attempt_id}, {"$set": {field: rec["storage_path"]}})
+    return rec
+
+
+@api.post("/student/attempt/{attempt_id}/proctoring-event")
+async def add_proctoring_event(attempt_id: str, body: ProctoringEventIn, student=Depends(require_student)):
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+    event = {**body.model_dump(), "id": str(uuid.uuid4()), "timestamp": now_iso()}
+    await db.attempts.update_one({"id": attempt_id}, {"$push": {"proctoring_flags": event}})
+    return event
+
+
+@api.post("/student/attempt/{attempt_id}/submit")
+async def submit_attempt(attempt_id: str, student=Depends(require_student)):
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+
+    # Run AI grading on all answers
+    answers = await db.answers.find({"attempt_id": attempt_id}, {"_id": 0}).to_list(500)
+    ai_total = 0.0
+    for ans in answers:
+        if ans["skipped"] or not ans["transcription"]:
+            score, fb = 0.0, "No answer provided or skipped."
+        else:
+            score, fb = await _grade_answer(ans)
+        await db.answers.update_one(
+            {"id": ans["id"]},
+            {"$set": {"ai_score": score, "ai_feedback": fb}},
+        )
+        ai_total += score
+
+    await db.attempts.update_one(
+        {"id": attempt_id},
+        {"$set": {
+            "status": "submitted",
+            "submitted_at": now_iso(),
+            "ai_total_score": round(ai_total, 2),
+        }},
+    )
+    return await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+
+
+async def _grade_answer(ans: dict) -> tuple[float, str]:
+    """Use GPT-5.1 for semantic grading."""
+    try:
+        chat = LlmChat(
+            api_key=EMERGENT_KEY,
+            session_id=f"grade-{ans['id']}",
+            system_message=(
+                "You are a strict but fair maritime examiner grading oral answers. "
+                "Score based on keyword density, technical accuracy, and relevance. "
+                "Return JSON only: {\"score\": <0.0 to max>, \"feedback\": \"<1-2 sentences>\"}"
+            ),
+        ).with_model("openai", "gpt-5.1")
+        prompt = (
+            f"Question: {ans['question_text']}\n"
+            f"Key concepts (must cover): {', '.join(ans['key_concepts']) or 'N/A'}\n"
+            f"Max score: {ans['max_score']}\n\n"
+            f"Student transcription:\n\"\"\"{ans['transcription']}\"\"\"\n\n"
+            "Grade strictly. Reward concept coverage and clarity. Penalize irrelevance, hallucination, or silence."
+        )
+        out = await chat.send_message(UserMessage(text=prompt))
+        import json
+        import re
+        m = re.search(r"\{.*\}", out, re.DOTALL)
+        if m:
+            parsed = json.loads(m.group(0))
+            score = float(parsed.get("score", 0))
+            score = max(0.0, min(ans["max_score"], score))
+            return score, str(parsed.get("feedback", ""))[:500]
+        return 0.0, out[:300]
+    except Exception as e:
+        logger.error(f"Grading failed: {e}")
+        return 0.0, f"[grading error: {e}]"
+
+
+# ---------- Admin: Attempts / Grading ----------
+@api.get("/admin/attempts")
+async def list_attempts(test_id: Optional[str] = None, admin=Depends(require_admin)):
+    q = {"test_id": test_id} if test_id else {}
+    items = await db.attempts.find(q, {"_id": 0}).sort("started_at", -1).to_list(500)
+    return items
+
+
+@api.get("/admin/attempts/{attempt_id}")
+async def get_attempt_admin(attempt_id: str, admin=Depends(require_admin)):
+    a = await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+    if not a:
+        raise HTTPException(404, "Not found")
+    a["answers"] = await db.answers.find({"attempt_id": attempt_id}, {"_id": 0}).to_list(500)
+    a["test"] = await db.tests.find_one({"id": a["test_id"]}, {"_id": 0})
+    return a
+
+
+@api.post("/admin/attempts/{attempt_id}/grade")
+async def human_grade(attempt_id: str, body: HumanGradeIn, admin=Depends(require_admin)):
+    a = await db.attempts.find_one({"id": attempt_id})
+    if not a:
+        raise HTTPException(404, "Not found")
+
+    human_total = 0.0
+    for ans_id, score in body.scores.items():
+        fb = (body.feedback or {}).get(ans_id, "")
+        await db.answers.update_one(
+            {"id": ans_id}, {"$set": {"human_score": float(score), "human_feedback": fb}}
+        )
+        human_total += float(score)
+
+    ai_total = a.get("ai_total_score") or 0.0
+    final = round(ai_total * 0.4 + human_total * 0.6, 2)
+    await db.attempts.update_one(
+        {"id": attempt_id},
+        {"$set": {
+            "human_total_score": round(human_total, 2),
+            "final_score": final,
+            "status": "graded",
+            "graded_at": now_iso(),
+            "graded_by": admin["id"],
+        }},
+    )
+    return await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+
+
+@api.post("/admin/attempts/{attempt_id}/regrade-ai")
+async def regrade_ai(attempt_id: str, admin=Depends(require_admin)):
+    answers = await db.answers.find({"attempt_id": attempt_id}, {"_id": 0}).to_list(500)
+    ai_total = 0.0
+    for ans in answers:
+        if ans["skipped"] or not ans["transcription"]:
+            score, fb = 0.0, "Skipped."
+        else:
+            score, fb = await _grade_answer(ans)
+        await db.answers.update_one(
+            {"id": ans["id"]}, {"$set": {"ai_score": score, "ai_feedback": fb}}
+        )
+        ai_total += score
+    await db.attempts.update_one({"id": attempt_id}, {"$set": {"ai_total_score": round(ai_total, 2)}})
+    return {"ai_total_score": round(ai_total, 2)}
+
+
+@api.get("/admin/tests/{test_id}/ranksheet")
+async def ranksheet(test_id: str, admin=Depends(require_admin)):
+    attempts = await db.attempts.find({"test_id": test_id}, {"_id": 0}).to_list(500)
+    rows = []
+    for a in attempts:
+        rows.append({
+            "attempt_id": a["id"],
+            "student_name": a["student_name"],
+            "email": a["student_email"],
+            "status": a["status"],
+            "ai_score": a.get("ai_total_score"),
+            "human_score": a.get("human_total_score"),
+            "final_score": a.get("final_score"),
+            "max_possible": a.get("max_possible_score"),
+            "proctoring_flags_count": len(a.get("proctoring_flags") or []),
+            "submitted_at": a.get("submitted_at"),
+        })
+    rows.sort(key=lambda r: (r["final_score"] is not None, r["final_score"] or 0), reverse=True)
+    for i, r in enumerate(rows, 1):
+        r["rank"] = i if r["final_score"] is not None else None
+    return {"test_id": test_id, "rows": rows}
+
+
+# ---------- File download ----------
+@api.get("/files/{path:path}")
+async def download_file(
+    path: str,
+    auth: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
+):
+    # Accept token via query (for <video src>/<img src>) or Authorization header
+    token = None
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization[7:]
+    elif auth:
+        token = auth
+    if not token:
+        raise HTTPException(401, "Missing auth")
+    p = decode_token(token)
+    # Either admin or student (owner of attempt)
+    if p.get("role") not in ("admin", "student"):
+        raise HTTPException(403, "Forbidden")
+    rec = await db.files.find_one({"storage_path": path, "is_deleted": False}, {"_id": 0})
+    if not rec:
+        raise HTTPException(404, "File not found")
+    if p.get("role") == "student":
+        attempt = await db.attempts.find_one({"id": rec["attempt_id"]})
+        if not attempt or attempt.get("token_id") != p["sub"]:
+            raise HTTPException(403, "Not owner")
+    data, ct = get_object(path)
+    return Response(content=data, media_type=rec.get("content_type") or ct)
+
+
+# ---------- Mobile scan handoff (public with short-lived token in URL) ----------
+@api.post("/admin/health")
+async def admin_health(admin=Depends(require_admin)):
+    return {"ok": True, "admin": admin["email"]}
+
+
+@api.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"service": "HIMT Assessment API", "status": "ok"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
-
-# Include the router in the main app
-app.include_router(api_router)
-
+app.include_router(api)
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
-
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()

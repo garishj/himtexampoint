@@ -1,0 +1,586 @@
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { adminApi } from "../lib/api";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { Label } from "../components/ui/label";
+import { Textarea } from "../components/ui/textarea";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter,
+} from "../components/ui/dialog";
+import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "../components/ui/select";
+import { Badge } from "../components/ui/badge";
+import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../components/ui/table";
+import { Logo, Overline } from "../components/himt/Primitives";
+import { toast } from "sonner";
+import {
+  LogOut, Plus, ClipboardList, UsersRound, FileCheck2, Trophy,
+  Copy, Trash2, Pencil, Mail, Link as LinkIcon, Bot,
+} from "lucide-react";
+
+const emptyTest = {
+  title: "",
+  description: "",
+  question_count: 5,
+  ttr_seconds: 5,
+  answer_duration_seconds: 30,
+  total_duration_minutes: 30,
+  proctoring_enabled: true,
+};
+
+const emptyQuestion = { text: "", key_concepts: [], ideal_answer: "", max_score: 10 };
+
+export default function AdminDashboard() {
+  const nav = useNavigate();
+  const admin = JSON.parse(localStorage.getItem("himt_admin") || "{}");
+  const [tests, setTests] = useState([]);
+  const [activeTestId, setActiveTestId] = useState(null);
+  const [questions, setQuestions] = useState([]);
+  const [invites, setInvites] = useState([]);
+  const [attempts, setAttempts] = useState([]);
+  const [ranksheet, setRanksheet] = useState(null);
+  const [tab, setTab] = useState("tests");
+
+  const api = adminApi();
+
+  const loadTests = async () => {
+    try {
+      const { data } = await api.get("/admin/tests");
+      setTests(data);
+      if (!activeTestId && data.length) setActiveTestId(data[0].id);
+    } catch (e) {
+      toast.error("Failed to load tests");
+    }
+  };
+
+  useEffect(() => { loadTests(); /* eslint-disable-next-line */ }, []);
+
+  useEffect(() => {
+    if (!activeTestId) return;
+    (async () => {
+      try {
+        const [qs, inv, att, rs] = await Promise.all([
+          api.get(`/admin/tests/${activeTestId}/questions`),
+          api.get(`/admin/tests/${activeTestId}/invites`),
+          api.get(`/admin/attempts?test_id=${activeTestId}`),
+          api.get(`/admin/tests/${activeTestId}/ranksheet`),
+        ]);
+        setQuestions(qs.data);
+        setInvites(inv.data);
+        setAttempts(att.data);
+        setRanksheet(rs.data);
+      } catch (e) {
+        toast.error("Failed to refresh test data");
+      }
+    })();
+    // eslint-disable-next-line
+  }, [activeTestId]);
+
+  const logout = () => {
+    localStorage.removeItem("himt_admin_token");
+    localStorage.removeItem("himt_admin");
+    nav("/admin/login");
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC]">
+      {/* Top bar */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+        <div className="max-w-[1600px] mx-auto px-6 lg:px-10 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-10">
+            <Logo />
+            <Overline>Evaluator Console</Overline>
+          </div>
+          <div className="flex items-center gap-4">
+            <div className="text-xs font-mono text-slate-600" data-testid="admin-email-display">{admin.email}</div>
+            <Button variant="outline" size="sm" onClick={logout} className="rounded-sm" data-testid="admin-logout-btn">
+              <LogOut size={14} className="mr-1" /> Logout
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-[1600px] mx-auto px-6 lg:px-10 py-8">
+        <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
+          <div>
+            <h1 className="font-display font-black tracking-tighter text-[#0A2540] text-4xl">Control Room</h1>
+            <p className="text-slate-600 mt-1 text-sm">Manage tests, invites, attempts, and rank sheets.</p>
+          </div>
+          <div className="flex items-center gap-3">
+            <Label className="text-xs tracking-[0.2em] uppercase font-bold text-slate-500">Active Test</Label>
+            <Select value={activeTestId || ""} onValueChange={setActiveTestId}>
+              <SelectTrigger className="w-[320px] rounded-sm" data-testid="active-test-select">
+                <SelectValue placeholder="Select a test" />
+              </SelectTrigger>
+              <SelectContent>
+                {tests.map((t) => (
+                  <SelectItem key={t.id} value={t.id}>{t.title}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <TestDialog onSaved={loadTests} />
+          </div>
+        </div>
+
+        <Tabs value={tab} onValueChange={setTab} className="w-full">
+          <TabsList className="bg-white border border-slate-200 rounded-sm p-1">
+            <TabsTrigger value="tests" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-tests">
+              <ClipboardList size={14} className="mr-1.5" /> Tests
+            </TabsTrigger>
+            <TabsTrigger value="questions" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-questions">
+              <FileCheck2 size={14} className="mr-1.5" /> Questions
+            </TabsTrigger>
+            <TabsTrigger value="invites" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-invites">
+              <Mail size={14} className="mr-1.5" /> Invites
+            </TabsTrigger>
+            <TabsTrigger value="attempts" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-attempts">
+              <UsersRound size={14} className="mr-1.5" /> Attempts
+            </TabsTrigger>
+            <TabsTrigger value="rank" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-rank">
+              <Trophy size={14} className="mr-1.5" /> Rank Sheet
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="tests">
+            <TestsTable tests={tests} onChange={loadTests} activeId={activeTestId} onSelect={setActiveTestId} />
+          </TabsContent>
+          <TabsContent value="questions">
+            <QuestionsPanel testId={activeTestId} questions={questions} onChange={async () => {
+              const { data } = await adminApi().get(`/admin/tests/${activeTestId}/questions`);
+              setQuestions(data);
+            }} />
+          </TabsContent>
+          <TabsContent value="invites">
+            <InvitesPanel testId={activeTestId} invites={invites} onChange={async () => {
+              const { data } = await adminApi().get(`/admin/tests/${activeTestId}/invites`);
+              setInvites(data);
+            }} />
+          </TabsContent>
+          <TabsContent value="attempts">
+            <AttemptsPanel attempts={attempts} onOpen={(a) => nav(`/admin/attempts/${a.id}`)} />
+          </TabsContent>
+          <TabsContent value="rank">
+            <RanksheetPanel ranksheet={ranksheet} />
+          </TabsContent>
+        </Tabs>
+      </main>
+    </div>
+  );
+}
+
+function TestDialog({ test, onSaved }) {
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState(test || emptyTest);
+  const isEdit = !!test;
+
+  useEffect(() => { setForm(test || emptyTest); }, [test]);
+
+  const save = async () => {
+    try {
+      const api = adminApi();
+      if (isEdit) await api.patch(`/admin/tests/${test.id}`, form);
+      else await api.post("/admin/tests", form);
+      toast.success(isEdit ? "Test updated" : "Test created");
+      setOpen(false);
+      onSaved && onSaved();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Failed");
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button className="bg-[#2563EB] hover:bg-[#2563EB]/90 text-white rounded-sm" data-testid={isEdit ? "edit-test-btn" : "new-test-btn"}>
+          {isEdit ? <Pencil size={14} className="mr-1" /> : <Plus size={14} className="mr-1" />} {isEdit ? "Edit" : "New Test"}
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-lg rounded-sm">
+        <DialogHeader>
+          <DialogTitle className="font-display tracking-tight">{isEdit ? "Edit Test" : "New Test Configuration"}</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div>
+            <Label>Title</Label>
+            <Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="rounded-sm" data-testid="test-title-input" />
+          </div>
+          <div>
+            <Label>Description</Label>
+            <Textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="rounded-sm" />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Questions to show</Label>
+              <Input type="number" min={1} value={form.question_count} onChange={(e) => setForm({ ...form, question_count: Number(e.target.value) })} className="rounded-sm font-mono" data-testid="test-qcount-input" />
+            </div>
+            <div>
+              <Label>TTR — seconds to start speaking</Label>
+              <Input type="number" min={3} max={30} value={form.ttr_seconds} onChange={(e) => setForm({ ...form, ttr_seconds: Number(e.target.value) })} className="rounded-sm font-mono" data-testid="test-ttr-input" />
+            </div>
+            <div>
+              <Label>Max answer duration (s)</Label>
+              <Input type="number" min={10} value={form.answer_duration_seconds} onChange={(e) => setForm({ ...form, answer_duration_seconds: Number(e.target.value) })} className="rounded-sm font-mono" />
+            </div>
+            <div>
+              <Label>Total duration (min)</Label>
+              <Input type="number" min={1} value={form.total_duration_minutes} onChange={(e) => setForm({ ...form, total_duration_minutes: Number(e.target.value) })} className="rounded-sm font-mono" />
+            </div>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setOpen(false)} className="rounded-sm">Cancel</Button>
+          <Button onClick={save} className="bg-[#0A2540] text-white rounded-sm" data-testid="test-save-btn">Save</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function TestsTable({ tests, onChange, activeId, onSelect }) {
+  const api = adminApi();
+  const remove = async (id) => {
+    if (!window.confirm("Delete this test and its questions?")) return;
+    await api.delete(`/admin/tests/${id}`);
+    toast.success("Deleted");
+    onChange();
+  };
+  if (!tests.length) return <EmptyState title="No tests yet" desc="Create your first test to get started." />;
+  return (
+    <div className="mt-6 bg-white border border-slate-200 rounded-sm overflow-hidden" data-testid="tests-table">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Title</TableHead>
+            <TableHead className="font-mono">Q's</TableHead>
+            <TableHead className="font-mono">TTR</TableHead>
+            <TableHead className="font-mono">Duration</TableHead>
+            <TableHead className="font-mono">Attempts</TableHead>
+            <TableHead className="text-right">Actions</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {tests.map((t) => (
+            <TableRow key={t.id} className={activeId === t.id ? "bg-slate-50" : ""}>
+              <TableCell>
+                <div className="font-bold text-[#0A2540]">{t.title}</div>
+                <div className="text-xs text-slate-500">{t.description || "—"}</div>
+              </TableCell>
+              <TableCell className="font-mono">{t.question_count_actual}/{t.question_count}</TableCell>
+              <TableCell className="font-mono">{t.ttr_seconds}s</TableCell>
+              <TableCell className="font-mono">{t.total_duration_minutes}m</TableCell>
+              <TableCell className="font-mono">{t.attempts_count}</TableCell>
+              <TableCell className="text-right">
+                <div className="flex items-center gap-2 justify-end">
+                  <Button size="sm" variant="outline" className="rounded-sm" onClick={() => onSelect(t.id)} data-testid={`select-test-${t.id}`}>Open</Button>
+                  <TestDialog test={t} onSaved={onChange} />
+                  <Button size="sm" variant="outline" className="rounded-sm text-red-600 border-red-200" onClick={() => remove(t.id)} data-testid={`delete-test-${t.id}`}>
+                    <Trash2 size={14} />
+                  </Button>
+                </div>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+function QuestionsPanel({ testId, questions, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState(emptyQuestion);
+  const [editing, setEditing] = useState(null);
+
+  const api = adminApi();
+  const save = async () => {
+    const payload = { ...form, key_concepts: typeof form.key_concepts === "string" ? form.key_concepts.split(",").map(s => s.trim()).filter(Boolean) : form.key_concepts };
+    if (editing) await api.patch(`/admin/questions/${editing.id}`, payload);
+    else await api.post(`/admin/tests/${testId}/questions`, payload);
+    toast.success("Saved");
+    setOpen(false); setEditing(null); setForm(emptyQuestion);
+    onChange();
+  };
+  const del = async (qid) => {
+    if (!window.confirm("Delete question?")) return;
+    await api.delete(`/admin/questions/${qid}`);
+    toast.success("Deleted"); onChange();
+  };
+
+  if (!testId) return <EmptyState title="Select a test" desc="Pick an active test above to manage questions." />;
+
+  return (
+    <div className="mt-6 space-y-4">
+      <div className="flex justify-end">
+        <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) { setEditing(null); setForm(emptyQuestion); } }}>
+          <DialogTrigger asChild>
+            <Button className="bg-[#2563EB] text-white rounded-sm" data-testid="add-question-btn">
+              <Plus size={14} className="mr-1" /> Add Question
+            </Button>
+          </DialogTrigger>
+          <DialogContent className="sm:max-w-lg rounded-sm">
+            <DialogHeader>
+              <DialogTitle>{editing ? "Edit Question" : "New Question"}</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div>
+                <Label>Question</Label>
+                <Textarea value={form.text} onChange={(e) => setForm({ ...form, text: e.target.value })} className="rounded-sm" rows={3} data-testid="question-text-input" />
+              </div>
+              <div>
+                <Label>Key concepts (comma-separated)</Label>
+                <Input
+                  value={Array.isArray(form.key_concepts) ? form.key_concepts.join(", ") : form.key_concepts}
+                  onChange={(e) => setForm({ ...form, key_concepts: e.target.value })}
+                  className="rounded-sm font-mono"
+                  data-testid="question-concepts-input"
+                />
+              </div>
+              <div>
+                <Label>Ideal answer</Label>
+                <Textarea value={form.ideal_answer} onChange={(e) => setForm({ ...form, ideal_answer: e.target.value })} className="rounded-sm" rows={3} />
+              </div>
+              <div>
+                <Label>Max score</Label>
+                <Input type="number" min={1} value={form.max_score} onChange={(e) => setForm({ ...form, max_score: Number(e.target.value) })} className="rounded-sm font-mono w-32" />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setOpen(false)} className="rounded-sm">Cancel</Button>
+              <Button onClick={save} className="bg-[#0A2540] text-white rounded-sm" data-testid="question-save-btn">Save</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </div>
+
+      {!questions.length ? (
+        <EmptyState title="No questions yet" desc="Add questions with key concepts for this test." />
+      ) : (
+        <div className="grid lg:grid-cols-2 gap-4">
+          {questions.map((q, i) => (
+            <div key={q.id} className="bg-white border border-slate-200 rounded-sm p-5" data-testid={`question-row-${q.id}`}>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <Overline>Question {String(i + 1).padStart(2, "0")} · Max {q.max_score}</Overline>
+                  <p className="font-display font-bold text-[#0A2540] mt-2 tracking-tight">{q.text}</p>
+                </div>
+                <div className="flex gap-1">
+                  <Button size="sm" variant="outline" className="rounded-sm" onClick={() => { setEditing(q); setForm(q); setOpen(true); }} data-testid={`edit-question-${q.id}`}>
+                    <Pencil size={14} />
+                  </Button>
+                  <Button size="sm" variant="outline" className="rounded-sm text-red-600" onClick={() => del(q.id)} data-testid={`delete-question-${q.id}`}>
+                    <Trash2 size={14} />
+                  </Button>
+                </div>
+              </div>
+              {q.key_concepts?.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-1">
+                  {q.key_concepts.map((kc) => (
+                    <Badge key={kc} variant="outline" className="rounded-sm font-mono text-[10px]">{kc}</Badge>
+                  ))}
+                </div>
+              )}
+              {q.ideal_answer && (
+                <p className="text-xs text-slate-500 mt-3 italic leading-relaxed">Ideal: {q.ideal_answer}</p>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InvitesPanel({ testId, invites, onChange }) {
+  const [email, setEmail] = useState("");
+  const [name, setName] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const create = async () => {
+    if (!email || !name) return toast.error("Name and email required");
+    setLoading(true);
+    try {
+      await adminApi().post(`/admin/tests/${testId}/invite`, { email, student_name: name });
+      toast.success("Invite created");
+      setEmail(""); setName("");
+      onChange();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Failed");
+    } finally { setLoading(false); }
+  };
+
+  const copy = (jwt) => {
+    const url = `${window.location.origin}/exam/${jwt}`;
+    navigator.clipboard.writeText(url);
+    toast.success("Link copied");
+  };
+
+  if (!testId) return <EmptyState title="Select a test" desc="Pick an active test above." />;
+
+  return (
+    <div className="mt-6 grid lg:grid-cols-3 gap-6">
+      <div className="lg:col-span-1 bg-white border border-slate-200 rounded-sm p-6 h-fit">
+        <Overline>Create one-time link</Overline>
+        <div className="space-y-3 mt-4">
+          <div>
+            <Label>Student name</Label>
+            <Input value={name} onChange={(e) => setName(e.target.value)} className="rounded-sm" data-testid="invite-name-input" />
+          </div>
+          <div>
+            <Label>Email</Label>
+            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="rounded-sm" data-testid="invite-email-input" />
+          </div>
+          <Button onClick={create} disabled={loading} className="w-full bg-[#0A2540] text-white rounded-sm" data-testid="invite-create-btn">
+            <LinkIcon size={14} className="mr-1" /> {loading ? "Generating..." : "Generate Link"}
+          </Button>
+        </div>
+      </div>
+
+      <div className="lg:col-span-2">
+        {!invites.length ? (
+          <EmptyState title="No invites yet" desc="Generated invite links will appear here." />
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-sm overflow-hidden">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Student</TableHead>
+                  <TableHead>Email</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Action</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {invites.map((inv) => (
+                  <TableRow key={inv.id}>
+                    <TableCell className="font-semibold text-[#0A2540]">{inv.student_name}</TableCell>
+                    <TableCell className="font-mono text-xs">{inv.email}</TableCell>
+                    <TableCell>
+                      {inv.is_used
+                        ? <Badge className="rounded-sm bg-slate-200 text-slate-700 hover:bg-slate-200">Used</Badge>
+                        : <Badge className="rounded-sm bg-green-600 text-white">Active</Badge>}
+                    </TableCell>
+                    <TableCell>
+                      <Button size="sm" variant="outline" className="rounded-sm" onClick={() => copy(inv.jwt)} data-testid={`copy-invite-${inv.id}`}>
+                        <Copy size={14} className="mr-1" /> Copy Link
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AttemptsPanel({ attempts, onOpen }) {
+  if (!attempts.length) return <EmptyState title="No attempts yet" desc="Attempts from invited students will appear here." />;
+  return (
+    <div className="mt-6 bg-white border border-slate-200 rounded-sm overflow-hidden">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Student</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead className="font-mono">AI</TableHead>
+            <TableHead className="font-mono">Human</TableHead>
+            <TableHead className="font-mono">Final</TableHead>
+            <TableHead className="font-mono">Flags</TableHead>
+            <TableHead>Submitted</TableHead>
+            <TableHead></TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {attempts.map((a) => (
+            <TableRow key={a.id}>
+              <TableCell>
+                <div className="font-bold text-[#0A2540]">{a.student_name}</div>
+                <div className="text-xs text-slate-500 font-mono">{a.student_email}</div>
+              </TableCell>
+              <TableCell>
+                <Badge className={`rounded-sm ${a.status === "graded" ? "bg-[#0A2540] text-white" : a.status === "submitted" ? "bg-[#2563EB] text-white" : "bg-slate-200 text-slate-700"}`}>
+                  {a.status}
+                </Badge>
+              </TableCell>
+              <TableCell className="font-mono">{a.ai_total_score ?? "—"}</TableCell>
+              <TableCell className="font-mono">{a.human_total_score ?? "—"}</TableCell>
+              <TableCell className="font-mono font-bold">{a.final_score ?? "—"}</TableCell>
+              <TableCell className="font-mono">
+                <span className={(a.proctoring_flags?.length || 0) > 3 ? "text-red-600 font-bold" : ""}>
+                  {a.proctoring_flags?.length || 0}
+                </span>
+              </TableCell>
+              <TableCell className="text-xs text-slate-500">{a.submitted_at ? new Date(a.submitted_at).toLocaleString() : "—"}</TableCell>
+              <TableCell className="text-right">
+                <Button size="sm" className="bg-[#0A2540] text-white rounded-sm" onClick={() => onOpen(a)} data-testid={`grade-attempt-${a.id}`}>
+                  <Bot size={14} className="mr-1" /> Grade
+                </Button>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+function RanksheetPanel({ ranksheet }) {
+  if (!ranksheet || !ranksheet.rows?.length) return <EmptyState title="Rank sheet empty" desc="Grades will surface here after attempts are submitted & evaluated." />;
+  return (
+    <div className="mt-6 bg-white border border-slate-200 rounded-sm overflow-hidden" data-testid="ranksheet-table">
+      <div className="flex items-center justify-between p-5 border-b border-slate-200">
+        <div>
+          <Overline>DNS Eligibility Rank Sheet</Overline>
+          <div className="font-display font-black text-[#0A2540] text-2xl tracking-tight mt-1">
+            Formula: Final = AI × 0.4 + Human × 0.6
+          </div>
+        </div>
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="w-16 font-mono">Rank</TableHead>
+            <TableHead>Candidate</TableHead>
+            <TableHead className="font-mono">AI</TableHead>
+            <TableHead className="font-mono">Human</TableHead>
+            <TableHead className="font-mono">Final</TableHead>
+            <TableHead className="font-mono">Max</TableHead>
+            <TableHead className="font-mono">Flags</TableHead>
+            <TableHead>Status</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {ranksheet.rows.map((r) => (
+            <TableRow key={r.attempt_id}>
+              <TableCell className="font-mono font-black text-[#0A2540]">{r.rank ? `#${r.rank}` : "—"}</TableCell>
+              <TableCell>
+                <div className="font-bold text-[#0A2540]">{r.student_name}</div>
+                <div className="text-xs font-mono text-slate-500">{r.email}</div>
+              </TableCell>
+              <TableCell className="font-mono">{r.ai_score ?? "—"}</TableCell>
+              <TableCell className="font-mono">{r.human_score ?? "—"}</TableCell>
+              <TableCell className="font-mono font-black text-[#2563EB]">{r.final_score ?? "—"}</TableCell>
+              <TableCell className="font-mono text-slate-500">{r.max_possible}</TableCell>
+              <TableCell className="font-mono">{r.proctoring_flags_count}</TableCell>
+              <TableCell>
+                <Badge className={`rounded-sm ${r.status === "graded" ? "bg-[#0A2540] text-white" : "bg-slate-200 text-slate-700"}`}>{r.status}</Badge>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+function EmptyState({ title, desc }) {
+  return (
+    <div className="mt-6 border border-dashed border-slate-300 bg-white rounded-sm p-16 text-center">
+      <div className="font-display font-bold text-[#0A2540] text-xl tracking-tight">{title}</div>
+      <p className="text-slate-500 text-sm mt-2">{desc}</p>
+    </div>
+  );
+}

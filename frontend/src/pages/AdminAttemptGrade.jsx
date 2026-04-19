@@ -1,0 +1,232 @@
+import { useEffect, useState } from "react";
+import { useParams, useNavigate } from "react-router-dom";
+import { adminApi, fileUrl } from "../lib/api";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { Textarea } from "../components/ui/textarea";
+import { Badge } from "../components/ui/badge";
+import { Logo, Overline, RecordingDot } from "../components/himt/Primitives";
+import { toast } from "sonner";
+import { ArrowLeft, Bot, UserCheck, Save, RefreshCw, Video, Monitor } from "lucide-react";
+
+export default function AdminAttemptGrade() {
+  const { attemptId } = useParams();
+  const nav = useNavigate();
+  const [attempt, setAttempt] = useState(null);
+  const [humanScores, setHumanScores] = useState({});
+  const [humanFeedback, setHumanFeedback] = useState({});
+  const [saving, setSaving] = useState(false);
+  const token = localStorage.getItem("himt_admin_token");
+
+  const load = async () => {
+    try {
+      const { data } = await adminApi().get(`/admin/attempts/${attemptId}`);
+      setAttempt(data);
+      const scores = {}; const fb = {};
+      (data.answers || []).forEach((a) => {
+        scores[a.id] = a.human_score ?? a.ai_score ?? 0;
+        fb[a.id] = a.human_feedback ?? "";
+      });
+      setHumanScores(scores); setHumanFeedback(fb);
+    } catch (e) { toast.error("Failed to load attempt"); }
+  };
+
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [attemptId]);
+
+  const saveGrade = async () => {
+    setSaving(true);
+    try {
+      await adminApi().post(`/admin/attempts/${attemptId}/grade`, {
+        scores: humanScores, feedback: humanFeedback,
+      });
+      toast.success("Human grades saved, final score computed.");
+      await load();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Failed");
+    } finally { setSaving(false); }
+  };
+
+  const regrade = async () => {
+    try {
+      await adminApi().post(`/admin/attempts/${attemptId}/regrade-ai`);
+      toast.success("AI grades refreshed");
+      await load();
+    } catch (e) { toast.error("Failed"); }
+  };
+
+  if (!attempt) return <div className="p-10 text-slate-500">Loading attempt…</div>;
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC]">
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+        <div className="max-w-[1600px] mx-auto px-6 lg:px-10 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-6">
+            <Logo />
+            <Button variant="ghost" size="sm" onClick={() => nav("/admin")} className="rounded-sm" data-testid="admin-back-to-dashboard">
+              <ArrowLeft size={14} className="mr-1" /> Back
+            </Button>
+          </div>
+          <div className="flex items-center gap-3">
+            <Button variant="outline" size="sm" onClick={regrade} className="rounded-sm" data-testid="regrade-ai-btn">
+              <RefreshCw size={14} className="mr-1" /> Re-run AI Grading
+            </Button>
+            <Button onClick={saveGrade} disabled={saving} className="bg-[#0A2540] text-white rounded-sm" data-testid="save-grade-btn">
+              <Save size={14} className="mr-1" /> {saving ? "Saving..." : "Save Human Grade"}
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-[1600px] mx-auto px-6 lg:px-10 py-8">
+        {/* Candidate header */}
+        <div className="bg-white border border-slate-200 rounded-sm p-6 mb-6 grid md:grid-cols-4 gap-6">
+          <div>
+            <Overline>Candidate</Overline>
+            <div className="font-display font-black text-[#0A2540] text-2xl tracking-tight mt-1">{attempt.student_name}</div>
+            <div className="font-mono text-xs text-slate-500 mt-1">{attempt.student_email}</div>
+          </div>
+          <div>
+            <Overline>Status</Overline>
+            <div className="mt-2"><Badge className="rounded-sm bg-[#0A2540] text-white">{attempt.status}</Badge></div>
+          </div>
+          <div>
+            <Overline>Scores</Overline>
+            <div className="font-mono mt-1 text-sm">
+              AI: <b>{attempt.ai_total_score ?? "—"}</b> · Human: <b>{attempt.human_total_score ?? "—"}</b><br />
+              Final: <span className="text-[#2563EB] font-black">{attempt.final_score ?? "—"}</span> / {attempt.max_possible_score}
+            </div>
+          </div>
+          <div>
+            <Overline>Proctoring</Overline>
+            <div className="mt-1 text-sm">
+              <span className={`font-mono font-bold ${(attempt.proctoring_flags?.length || 0) > 3 ? "text-red-600" : "text-slate-700"}`}>
+                {attempt.proctoring_flags?.length || 0} flag(s)
+              </span>
+              {attempt.id_ocr?.verified
+                ? <Badge className="ml-2 rounded-sm bg-green-600 text-white">ID Verified</Badge>
+                : <Badge className="ml-2 rounded-sm bg-amber-500 text-white">ID Unverified</Badge>}
+            </div>
+          </div>
+        </div>
+
+        {/* Recordings */}
+        <div className="grid md:grid-cols-2 gap-4 mb-6">
+          <RecordingCard
+            label="Webcam Recording"
+            icon={Video}
+            path={attempt.webcam_recording_path}
+            token={token}
+          />
+          <RecordingCard
+            label="Screen Recording"
+            icon={Monitor}
+            path={attempt.screen_recording_path}
+            token={token}
+          />
+        </div>
+
+        {/* Split-screen: Answers + Grading */}
+        <div className="space-y-5">
+          {(attempt.answers || []).map((ans, i) => (
+            <div key={ans.id} className="grid lg:grid-cols-2 gap-0 bg-white border border-slate-200 rounded-sm overflow-hidden" data-testid={`answer-row-${ans.id}`}>
+              {/* LEFT: AI */}
+              <div className="p-6 border-r border-slate-200 bg-slate-50">
+                <div className="flex items-center justify-between">
+                  <Overline><Bot size={12} className="inline mr-1" /> AI Evaluation — Q{String(i + 1).padStart(2, "0")}</Overline>
+                  {ans.skipped && <Badge className="rounded-sm bg-amber-500 text-white">SKIPPED</Badge>}
+                </div>
+                <p className="font-display font-bold text-[#0A2540] mt-2 tracking-tight">{ans.question_text}</p>
+                {ans.key_concepts?.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {ans.key_concepts.map((kc) => (
+                      <Badge key={kc} variant="outline" className="rounded-sm font-mono text-[10px]">{kc}</Badge>
+                    ))}
+                  </div>
+                )}
+                <div className="mt-4">
+                  <Overline>Transcription</Overline>
+                  <p className="mt-1 text-sm text-slate-700 font-mono leading-relaxed italic min-h-[2em]">
+                    {ans.transcription || <span className="text-slate-400">— no transcription —</span>}
+                  </p>
+                </div>
+                {ans.audio_path && (
+                  <audio controls src={fileUrl(ans.audio_path, token)} className="w-full mt-3" data-testid={`audio-${ans.id}`} />
+                )}
+                <div className="mt-4 p-3 bg-white border border-slate-200 rounded-sm">
+                  <div className="flex items-center justify-between">
+                    <Overline>AI Score</Overline>
+                    <div className="font-mono font-black text-[#0A2540] text-2xl">{ans.ai_score ?? "—"} <span className="text-xs text-slate-500">/ {ans.max_score}</span></div>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-2">{ans.ai_feedback || "—"}</p>
+                </div>
+              </div>
+
+              {/* RIGHT: Human */}
+              <div className="p-6 bg-white">
+                <Overline><UserCheck size={12} className="inline mr-1" /> Human Review</Overline>
+                <div className="mt-4">
+                  <label className="text-xs tracking-[0.2em] uppercase font-bold text-slate-500">Score (out of {ans.max_score})</label>
+                  <Input
+                    type="number" min={0} max={ans.max_score} step="0.5"
+                    value={humanScores[ans.id] ?? 0}
+                    onChange={(e) => setHumanScores({ ...humanScores, [ans.id]: Number(e.target.value) })}
+                    className="rounded-sm font-mono text-2xl h-14 mt-1"
+                    data-testid={`human-score-${ans.id}`}
+                  />
+                </div>
+                <div className="mt-4">
+                  <label className="text-xs tracking-[0.2em] uppercase font-bold text-slate-500">Evaluator notes</label>
+                  <Textarea
+                    value={humanFeedback[ans.id] ?? ""}
+                    onChange={(e) => setHumanFeedback({ ...humanFeedback, [ans.id]: e.target.value })}
+                    className="rounded-sm mt-1" rows={4}
+                    data-testid={`human-feedback-${ans.id}`}
+                    placeholder="Explain the override or confirmation..."
+                  />
+                </div>
+                <div className="mt-4 p-3 bg-slate-50 border border-slate-200 rounded-sm text-xs text-slate-600">
+                  <div className="font-mono">Duration: {Math.round(ans.duration_seconds || 0)}s · Recorded: {new Date(ans.recorded_at).toLocaleTimeString()}</div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Proctoring flags */}
+        {(attempt.proctoring_flags?.length || 0) > 0 && (
+          <div className="mt-8 bg-white border border-slate-200 rounded-sm p-6">
+            <Overline>Proctoring Timeline</Overline>
+            <div className="mt-3 space-y-2">
+              {attempt.proctoring_flags.map((f, i) => (
+                <div key={i} className="flex items-center gap-3 text-sm font-mono" data-testid={`flag-${i}`}>
+                  <span className={`h-2 w-2 rounded-full ${f.severity === "high" ? "bg-red-500" : f.severity === "medium" ? "bg-amber-500" : "bg-slate-400"}`} />
+                  <span className="text-slate-500 w-36">{new Date(f.timestamp).toLocaleTimeString()}</span>
+                  <Badge variant="outline" className="rounded-sm">{f.type}</Badge>
+                  <span className="text-slate-600">{f.details}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function RecordingCard({ label, icon: Icon, path, token }) {
+  return (
+    <div className="bg-white border border-slate-200 rounded-sm p-4">
+      <div className="flex items-center justify-between">
+        <Overline><Icon size={12} className="inline mr-1" /> {label}</Overline>
+        {path && <RecordingDot />}
+      </div>
+      {path ? (
+        <video controls src={fileUrl(path, token)} className="w-full mt-3 rounded-sm bg-black" />
+      ) : (
+        <div className="mt-3 p-8 bg-slate-50 border border-dashed border-slate-300 rounded-sm text-center text-sm text-slate-500">
+          No recording uploaded
+        </div>
+      )}
+    </div>
+  );
+}
