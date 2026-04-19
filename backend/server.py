@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import List, Optional, Literal
 from datetime import datetime, timezone, timedelta
 
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form, Query, Header, Response
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form, Query, Header, Response, BackgroundTasks
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -363,6 +363,17 @@ async def start_attempt(student=Depends(require_student)):
     return attempt
 
 
+@api.get("/student/attempt/{attempt_id}/status")
+async def get_attempt_status(attempt_id: str, student=Depends(require_student)):
+    a = await db.attempts.find_one(
+        {"id": attempt_id, "token_id": student["sub"]},
+        {"_id": 0, "id": 1, "status": 1, "ai_total_score": 1, "submitted_at": 1},
+    )
+    if not a:
+        raise HTTPException(404, "Not found")
+    return a
+
+
 @api.get("/student/attempt/{attempt_id}")
 async def get_attempt_student(attempt_id: str, student=Depends(require_student)):
     a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]}, {"_id": 0})
@@ -557,34 +568,67 @@ async def add_proctoring_event(attempt_id: str, body: ProctoringEventIn, student
 
 
 @api.post("/student/attempt/{attempt_id}/submit")
-async def submit_attempt(attempt_id: str, student=Depends(require_student)):
+async def submit_attempt(
+    attempt_id: str,
+    background_tasks: BackgroundTasks,
+    student=Depends(require_student),
+):
     a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
     if not a:
         raise HTTPException(404, "Attempt not found")
 
-    # Run AI grading on all answers
-    answers = await db.answers.find({"attempt_id": attempt_id}, {"_id": 0}).to_list(500)
-    ai_total = 0.0
-    for ans in answers:
-        if ans["skipped"] or not ans["transcription"]:
-            score, fb = 0.0, "No answer provided or skipped."
-        else:
-            score, fb = await _grade_answer(ans)
-        await db.answers.update_one(
-            {"id": ans["id"]},
-            {"$set": {"ai_score": score, "ai_feedback": fb}},
-        )
-        ai_total += score
-
     await db.attempts.update_one(
         {"id": attempt_id},
         {"$set": {
-            "status": "submitted",
+            "status": "grading",
             "submitted_at": now_iso(),
-            "ai_total_score": round(ai_total, 2),
         }},
     )
+    # Offload AI grading to a background task so the request returns fast.
+    background_tasks.add_task(_grade_attempt_task, attempt_id)
     return await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+
+
+async def _grade_attempt_task(attempt_id: str):
+    """Background: grade all answers in parallel, then update attempt."""
+    import asyncio as _asyncio
+    try:
+        answers = await db.answers.find({"attempt_id": attempt_id}, {"_id": 0}).to_list(500)
+
+        async def _grade_one(ans):
+            if ans["skipped"] or not ans["transcription"]:
+                return ans["id"], 0.0, "No answer provided or skipped."
+            score, fb = await _grade_answer(ans)
+            return ans["id"], score, fb
+
+        results = await _asyncio.gather(*[_grade_one(a) for a in answers], return_exceptions=True)
+        ai_total = 0.0
+        for r in results:
+            if isinstance(r, Exception):
+                logger.error(f"Grading task error: {r}")
+                continue
+            ans_id, score, fb = r
+            await db.answers.update_one(
+                {"id": ans_id},
+                {"$set": {"ai_score": score, "ai_feedback": fb}},
+            )
+            ai_total += score
+
+        await db.attempts.update_one(
+            {"id": attempt_id},
+            {"$set": {
+                "status": "submitted",
+                "ai_total_score": round(ai_total, 2),
+                "ai_graded_at": now_iso(),
+            }},
+        )
+        logger.info(f"AI grading completed for attempt {attempt_id}: {ai_total}")
+    except Exception as e:
+        logger.error(f"Background grading failed for {attempt_id}: {e}")
+        await db.attempts.update_one(
+            {"id": attempt_id},
+            {"$set": {"status": "submitted", "ai_grading_error": str(e)}},
+        )
 
 
 async def _grade_answer(ans: dict) -> tuple[float, str]:
@@ -669,20 +713,13 @@ async def human_grade(attempt_id: str, body: HumanGradeIn, admin=Depends(require
 
 
 @api.post("/admin/attempts/{attempt_id}/regrade-ai")
-async def regrade_ai(attempt_id: str, admin=Depends(require_admin)):
-    answers = await db.answers.find({"attempt_id": attempt_id}, {"_id": 0}).to_list(500)
-    ai_total = 0.0
-    for ans in answers:
-        if ans["skipped"] or not ans["transcription"]:
-            score, fb = 0.0, "Skipped."
-        else:
-            score, fb = await _grade_answer(ans)
-        await db.answers.update_one(
-            {"id": ans["id"]}, {"$set": {"ai_score": score, "ai_feedback": fb}}
-        )
-        ai_total += score
-    await db.attempts.update_one({"id": attempt_id}, {"$set": {"ai_total_score": round(ai_total, 2)}})
-    return {"ai_total_score": round(ai_total, 2)}
+async def regrade_ai(attempt_id: str, background_tasks: BackgroundTasks, admin=Depends(require_admin)):
+    a = await db.attempts.find_one({"id": attempt_id})
+    if not a:
+        raise HTTPException(404, "Not found")
+    await db.attempts.update_one({"id": attempt_id}, {"$set": {"status": "grading"}})
+    background_tasks.add_task(_grade_attempt_task, attempt_id)
+    return {"ok": True, "status": "grading"}
 
 
 @api.get("/admin/tests/{test_id}/ranksheet")

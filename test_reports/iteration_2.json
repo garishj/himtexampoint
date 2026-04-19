@@ -1,0 +1,42 @@
+{
+  "summary": "Retest of HIMT backend after main agent moved AI grading to FastAPI BackgroundTasks with asyncio.gather. Ran full 28-test pytest suite twice against the public preview URL. /submit now returns in <1s with status='grading' (fix verified). HOWEVER — the background grading task blocks the entire FastAPI event loop for ~2 minutes because LlmChat/LiteLLM's underlying OpenAI client performs SYNC HTTP calls (with built-in 60s-retry-on-502 loop). Once /submit fires, every other request to the backend (including unauthenticated GET /api/) times out until the background task finishes or the server is restarted. 21/28 tests pass; 7 fail due to this server freeze (every request after /submit hangs ~120s and then 502s). Verified by internal `curl http://localhost:8001/api/` also timing out during the grading window, proving the freeze is inside the Python process — not an ingress/gateway issue.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/student/attempt/{id}/submit + _grade_attempt_task", "issue": "The BackgroundTask runs `await chat.send_message(...)` which is NOT truly non-blocking. emergentintegrations.LlmChat internally calls litellm → openai SYNC client (see logs: `openai._base_client - INFO - Retrying request to /chat/completions`). When the LLM gateway returns 502, the sync client blocks for ~2 min per answer retrying. Because FastAPI BackgroundTasks run inside the same asyncio event loop, the whole server becomes unresponsive until the retry chain completes. Confirmed: `curl http://localhost:8001/api/` (internal) returns 000 after 15s during grading. Fix: wrap every LlmChat call with `await asyncio.to_thread(sync_wrapper)` OR run grading in a separate worker (Celery / RQ / APScheduler with threadpool). Simply marking the function `async def` and awaiting does not make blocking HTTP non-blocking.", "priority": "CRITICAL"},
+      {"endpoint": "POST /api/admin/attempts/{id}/regrade-ai", "issue": "Same event-loop-blocking issue — uses identical _grade_attempt_task path.", "priority": "CRITICAL"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/student/attempt/{id}/status", "issue": "Endpoint is implemented correctly (verified in code review at server.py:366) and returns the right projection, but could not be exercised by automated tests because the server is frozen right after /submit fires."},
+      {"endpoint": "POST /api/student/attempt/{id}/answer", "issue": "Whisper transcription fails with 'Invalid file format' for the tiny dummy webm in tests — accepted but stored as error string. Expected; not a blocker."},
+      {"endpoint": "uvicorn --reload watches /app/backend/**", "issue": "Editing test files under /app/backend/tests/ triggers a full server reload, which can invalidate in-flight sessions during a test run. Consider moving tests to /app/tests/ or excluding the tests/ dir from reload."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "CRITICAL: make LlmChat calls truly non-blocking. Easiest fix: `out = await asyncio.to_thread(_sync_send, chat, prompt)` where `_sync_send` wraps the synchronous call. Apply in _grade_answer AND transcription helper. Without this, BackgroundTasks fix is cosmetic.",
+    "Alternative: offload grading/transcription to a real worker (Celery + Redis, or arq, or even a dedicated asyncio.Queue consumed by a thread pool).",
+    "Reduce litellm/openai max_retries to 1 with short backoff so a single failure doesn't block 2 minutes per answer.",
+    "Consider moving backend_test.py out of /app/backend/ to avoid uvicorn --reload cycles during local runs."
+  ],
+  "critical_code_review_comments": [
+    "server.py still ~800 LOC — split into routers/admin.py, routers/student.py, services/grading.py, services/storage.py.",
+    "_grade_attempt_task catches exceptions per answer (good), but does not timeout individual _grade_answer calls — add asyncio.wait_for(..., timeout=30) to prevent one stuck LLM call from delaying everyone.",
+    "EMERGENT_LLM_KEY absence is still not validated at startup; silent failure mode.",
+    "CORS middleware added AFTER include_router — style nit.",
+    "Duplicate JSON-extraction regex `re.search(r'\\{.*\\}', out, re.DOTALL)` still appears in OCR and grading — extract helper."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (added test_submit_attempt_returns_fast, test_attempt_status_endpoint, test_attempt_status_requires_auth, test_poll_until_graded, test_regrade_ai_returns_fast; poll-based grading check)"
+  ],
+  "success_rate": {"backend": "75% (21/28) — all 7 failures caused by the same event-loop-blocking regression", "frontend": "not tested (backend-only request)"},
+  "test_credentials": "admin@himt.edu / himt12345 (seeded, verified working)",
+  "seed_data_creation": "2 TEST_RVR_* test objects + 2 invites + 1 attempt with 2 answers across the two runs. No cleanup needed; admin dashboard can remove.",
+  "retest_needed": true,
+  "main_agent_can_self_test": false,
+  "context_for_next_testing_agent": "Test file /app/backend/tests/backend_test.py has been updated to match the new async grading contract. The suite has 28 tests grouped into 6 classes. Tests 1-21 (auth + CRUD + invite + student flow up to /submit) are all GREEN and stable. Tests 22-28 ALL FAIL with requests.ReadTimeout because the backend freezes during background grading. Once main agent wraps LlmChat calls with asyncio.to_thread (or equivalent) and we confirm `curl http://localhost:8001/api/` stays responsive while _grade_attempt_task is running, this suite should flip to 28/28 green. IMPORTANT: If backend is unresponsive when you start, run `sudo supervisorctl restart backend && sleep 4` before testing — a prior test run may have left a stuck background grading task.",
+  "rca of the issue": "ROOT CAUSE: FastAPI BackgroundTasks run in the same event loop as request handlers. emergentintegrations.LlmChat.send_message internally uses litellm which uses the synchronous openai Python client. Its retry logic (default 3 retries with 60s gap on 502) is a SYNC BLOCKING HTTP call even though wrapped in `async def`. Thus `await chat.send_message(...)` blocks the event loop for up to ~2 minutes per answer, even inside asyncio.gather. REPRODUCTION: POST /api/admin/login → create test + 2 questions → invite → start attempt → submit answer → POST /submit. Immediately run `curl --max-time 5 http://localhost:8001/api/` — you will get a timeout (000), proving the whole process is frozen, not just the ingress. MITIGATION (in order of effort): (a) `await asyncio.to_thread(sync_grade_fn, ans)` per answer — 5-line fix; (b) set `max_retries=1` on the openai client; (c) move grading to Celery/arq worker. Option (a) is sufficient and minimally invasive."
+}

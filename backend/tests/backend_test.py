@@ -252,15 +252,60 @@ class TestStudentFlow:
         assert r.status_code == 200
         assert r.json()["type"] == "tab_switch"
 
-    def test_submit_attempt(self):
+    def test_submit_attempt_returns_fast(self):
+        """Submit should now return within ~5s with status='grading' (async background grading)."""
+        import time
         hdr = {"Authorization": f"Bearer {pytest.shared_student_token}"}
+        t0 = time.time()
         r = requests.post(
-            f"{API}/student/attempt/{pytest.shared_attempt_id}/submit", headers=hdr, timeout=600,
+            f"{API}/student/attempt/{pytest.shared_attempt_id}/submit", headers=hdr, timeout=30,
+        )
+        elapsed = time.time() - t0
+        assert r.status_code == 200, r.text
+        assert elapsed < 10, f"/submit took {elapsed:.2f}s — should be <10s with background grading"
+        a = r.json()
+        # Status should be 'grading' (async) or already 'submitted' (if bg finished super fast)
+        assert a["status"] in ("grading", "submitted"), f"Unexpected status: {a['status']}"
+        assert a.get("submitted_at") is not None
+
+    def test_attempt_status_endpoint(self):
+        """New GET /student/attempt/{id}/status endpoint — student-only, returns minimal payload."""
+        hdr = {"Authorization": f"Bearer {pytest.shared_student_token}"}
+        r = requests.get(
+            f"{API}/student/attempt/{pytest.shared_attempt_id}/status",
+            headers=hdr, timeout=15,
         )
         assert r.status_code == 200, r.text
-        a = r.json()
-        assert a["status"] == "submitted"
-        assert a["ai_total_score"] is not None
+        body = r.json()
+        # Minimal projection: id, status, ai_total_score, submitted_at
+        assert "id" in body and body["id"] == pytest.shared_attempt_id
+        assert "status" in body
+        assert "submitted_at" in body
+        assert "ai_total_score" in body  # key present, may be None if still grading
+
+    def test_attempt_status_requires_auth(self):
+        r = requests.get(f"{API}/student/attempt/{pytest.shared_attempt_id}/status", timeout=15)
+        assert r.status_code == 401
+
+    def test_poll_until_graded(self):
+        """Poll /status until AI grading completes (should be quick since answers are skipped/tiny)."""
+        import time
+        hdr = {"Authorization": f"Bearer {pytest.shared_student_token}"}
+        deadline = time.time() + 90
+        final = None
+        while time.time() < deadline:
+            r = requests.get(
+                f"{API}/student/attempt/{pytest.shared_attempt_id}/status",
+                headers=hdr, timeout=15,
+            )
+            assert r.status_code == 200
+            body = r.json()
+            if body["status"] == "submitted" and body.get("ai_total_score") is not None:
+                final = body
+                break
+            time.sleep(2)
+        assert final is not None, f"AI grading did not complete within 90s; last status={body}"
+        assert final["ai_total_score"] is not None
 
 
 # ---------- Admin grading & ranksheet ----------
@@ -272,7 +317,36 @@ class TestGrading:
         assert r.status_code == 200
         a = r.json()
         assert "answers" in a and len(a["answers"]) >= 2
+        # After background grading, answers should have ai_score set (not None)
+        for ans in a["answers"]:
+            assert ans.get("ai_score") is not None, f"ai_score still None for answer {ans['id']}"
+            assert ans.get("ai_feedback") is not None
         pytest.shared_answer_ids = [ans["id"] for ans in a["answers"]]
+
+    def test_regrade_ai_returns_fast(self, admin_headers):
+        """Regrade-ai should also be async and return immediately."""
+        import time
+        t0 = time.time()
+        r = requests.post(
+            f"{API}/admin/attempts/{pytest.shared_attempt_id}/regrade-ai",
+            headers=admin_headers, timeout=15,
+        )
+        elapsed = time.time() - t0
+        assert r.status_code == 200, r.text
+        assert elapsed < 5, f"regrade-ai took {elapsed:.2f}s — should be <5s with background task"
+        body = r.json()
+        assert body.get("ok") is True
+        assert body.get("status") == "grading"
+        # Wait for bg task to finish so next tests see consistent state
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            rr = requests.get(
+                f"{API}/admin/attempts/{pytest.shared_attempt_id}",
+                headers=admin_headers, timeout=15,
+            )
+            if rr.status_code == 200 and rr.json().get("status") == "submitted":
+                break
+            time.sleep(2)
 
     def test_human_grade(self, admin_headers):
         scores = {aid: 7.0 for aid in pytest.shared_answer_ids}
