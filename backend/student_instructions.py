@@ -55,7 +55,7 @@ STUDENT_INSTRUCTIONS_HTML = r"""<!doctype html>
     <ul>
       <li>A desktop or laptop with <strong>Chrome or Edge</strong> (Chromium 110+). Firefox/Safari are not supported.</li>
       <li>A working <strong>webcam and microphone</strong>.</li>
-      <li>Your <strong>original photo ID proof</strong> (any valid government-issued or institutional ID — e.g., HIMT / College ID, Aadhaar, Passport, Driving Licence, Voter ID).</li>
+      <li>Your <strong>original photo ID proof</strong> (any valid government-issued ID — e.g., Aadhaar, Passport, Driving Licence, Voter ID).</li>
       <li>A <strong>smartphone</strong> (optional but recommended for the 360° room scan).</li>
       <li>A quiet, well-lit room with no other people.</li>
       <li>A stable internet connection (minimum 2 Mbps upload).</li>
@@ -211,7 +211,6 @@ STUDENT_INSTRUCTIONS_HTML = r"""<!doctype html>
     <li>You'll see a "Test Complete" screen confirming submission.</li>
     <li>Close the browser tab. Do NOT re-open the invite link — it's single-use.</li>
     <li>HIMT's AI grades transcripts within minutes. A human evaluator reviews the audio/video and finalises your score.</li>
-    <li>You will be notified of your result via email within 5 working days.</li>
   </ol>
 
   <h2>11 · Common Issues &amp; Fixes</h2>
@@ -230,7 +229,7 @@ STUDENT_INSTRUCTIONS_HTML = r"""<!doctype html>
   <p>If you hit a blocker you cannot fix, contact your HIMT assessment coordinator on the number shared in your invite email. Do <strong>not</strong> email once the test has started — the slot is time-bound.</p>
 
   <div class="ft">
-    HIMT — Himalayan Institute of Maritime Training · Confidential · Issued to registered candidates only · Reproduction prohibited.
+    HIMT — Hindustan Institute of Maritime Training · Confidential · Issued to registered candidates only · Reproduction prohibited.
   </div>
 </div>
 </body>

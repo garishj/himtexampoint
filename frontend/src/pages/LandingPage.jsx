@@ -63,11 +63,6 @@ export default function LandingPage() {
                 </Button>
               </a>
             </div>
-            <div className="mt-10 flex items-center gap-6 text-xs tracking-[0.25em] uppercase text-slate-500 font-bold font-mono">
-              <span>01 · Whisper STT</span>
-              <span>02 · GPT Grading</span>
-              <span>03 · 360° Proctoring</span>
-            </div>
           </div>
 
           <div className="lg:col-span-5">
