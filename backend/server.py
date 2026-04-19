@@ -28,6 +28,9 @@ load_dotenv(ROOT_DIR / ".env")
 MONGO_URL = os.environ["MONGO_URL"]
 DB_NAME = os.environ["DB_NAME"]
 EMERGENT_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
+# Optional: if the user supplies a direct OpenAI API key, Whisper/chat will use it
+# (workaround for any upstream proxy outage). Falls back to EMERGENT_KEY otherwise.
+OPENAI_KEY = os.environ.get("OPENAI_API_KEY", "") or EMERGENT_KEY
 JWT_SECRET = os.environ.get("JWT_SECRET", "dev-secret")
 APP_NAME = os.environ.get("APP_NAME", "himt")
 ADMIN_SEED_EMAIL = os.environ.get("ADMIN_SEED_EMAIL", "admin@himt.edu")
@@ -974,6 +977,7 @@ async def upload_env_scan(
 
 @api.post("/student/attempt/{attempt_id}/answer")
 async def submit_answer(
+    background_tasks: BackgroundTasks,
     attempt_id: str,
     question_id: str = Form(...),
     skipped: str = Form("false"),
@@ -990,34 +994,8 @@ async def submit_answer(
 
     skipped_bool = str(skipped).lower() == "true"
     audio_rec = None
-    transcription = ""
     if file and not skipped_bool:
         audio_rec = await _save_upload(file, "answers", attempt_id)
-        # Transcribe in a worker thread to avoid blocking the event loop
-        import asyncio as _asyncio
-
-        def _transcribe_sync(storage_path: str, original_name: str):
-            try:
-                data, _ct = get_object(storage_path)
-                buf = io.BytesIO(data)
-                ext = original_name.rsplit(".", 1)[-1] if original_name and "." in original_name else "webm"
-                buf.name = f"answer.{ext}"
-                stt = OpenAISpeechToText(api_key=EMERGENT_KEY)
-                resp = _asyncio.run(_asyncio.wait_for(
-                    stt.transcribe(
-                        file=buf, model="whisper-1", response_format="text",
-                        prompt="Maritime DNS sponsorship oral exam. Indian English accent. Technical terms.",
-                    ),
-                    timeout=45,
-                ))
-                return resp if isinstance(resp, str) else getattr(resp, "text", str(resp))
-            except Exception as e:
-                logger.error(f"Transcription failed: {e}")
-                return f"[transcription error: {e}]"
-
-        transcription = await _asyncio.to_thread(
-            _transcribe_sync, audio_rec["storage_path"], audio_rec.get("original_filename") or "answer.webm"
-        )
 
     ans_doc = {
         "id": str(uuid.uuid4()),
@@ -1026,7 +1004,8 @@ async def submit_answer(
         "question_text": q["text"],
         "key_concepts": q.get("key_concepts", []),
         "audio_path": audio_rec["storage_path"] if audio_rec else None,
-        "transcription": transcription,
+        "transcription": "" if not audio_rec else "[transcribing…]",
+        "transcription_status": "pending" if audio_rec else "skipped",
         "skipped": skipped_bool,
         "duration_seconds": duration_seconds,
         "ai_score": None,
@@ -1038,7 +1017,56 @@ async def submit_answer(
     }
     await db.answers.insert_one(ans_doc)
     ans_doc.pop("_id", None)
+
+    # Kick off transcription in the background — student can move to the next question immediately.
+    if audio_rec:
+        background_tasks.add_task(
+            _transcribe_answer_task,
+            ans_doc["id"],
+            audio_rec["storage_path"],
+            audio_rec.get("original_filename") or "answer.webm",
+        )
+
     return ans_doc
+
+
+async def _transcribe_answer_task(answer_id: str, storage_path: str, original_name: str):
+    """Transcribe an answer asynchronously and persist the result."""
+    import asyncio as _asyncio
+
+    def _transcribe_sync() -> str:
+        try:
+            data, _ct = get_object(storage_path)
+            buf = io.BytesIO(data)
+            ext = original_name.rsplit(".", 1)[-1] if original_name and "." in original_name else "webm"
+            buf.name = f"answer.{ext}"
+            stt = OpenAISpeechToText(api_key=OPENAI_KEY)
+            resp = _asyncio.run(_asyncio.wait_for(
+                stt.transcribe(
+                    file=buf, model="whisper-1", response_format="text",
+                    language="en",
+                    prompt="Maritime DNS sponsorship oral exam. Indian English accent. Technical terms.",
+                ),
+                timeout=45,
+            ))
+            return resp if isinstance(resp, str) else getattr(resp, "text", str(resp))
+        except Exception as e:
+            logger.error(f"Transcription failed for {answer_id}: {e}")
+            return f"[transcription error: {e}]"
+
+    try:
+        text = await _asyncio.to_thread(_transcribe_sync)
+        status = "failed" if text.startswith("[transcription error") else "done"
+        await db.answers.update_one(
+            {"id": answer_id},
+            {"$set": {"transcription": text, "transcription_status": status, "transcribed_at": now_iso()}},
+        )
+    except Exception as e:
+        logger.error(f"Transcription task failed for {answer_id}: {e}")
+        await db.answers.update_one(
+            {"id": answer_id},
+            {"$set": {"transcription": f"[transcription error: {e}]", "transcription_status": "failed"}},
+        )
 
 
 @api.post("/student/attempt/{attempt_id}/recording")
@@ -1095,6 +1123,15 @@ async def _grade_attempt_task(attempt_id: str):
     import asyncio as _asyncio
     ai_total = 0.0
     try:
+        # Wait briefly for any in-flight transcriptions to finish (up to 60s).
+        for _ in range(60):
+            pending = await db.answers.count_documents(
+                {"attempt_id": attempt_id, "transcription_status": "pending"}
+            )
+            if pending == 0:
+                break
+            await _asyncio.sleep(1)
+
         answers = await db.answers.find({"attempt_id": attempt_id}, {"_id": 0}).to_list(500)
 
         def _grade_sync(ans):
