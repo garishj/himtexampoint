@@ -13,11 +13,12 @@ export default function EnvironmentCheck() {
   const { token } = useParams();
   const nav = useNavigate();
   const [attempt, setAttempt] = useState(null);
+  const [test, setTest] = useState(null);
   const [stream, setStream] = useState(null);
   const [camOk, setCamOk] = useState(false);
   const [idUploaded, setIdUploaded] = useState(false);
   const [idOCR, setIdOCR] = useState(null);
-  const [envCaptured, setEnvCaptured] = useState({}); // {Front: true,...}
+  const [envCaptured, setEnvCaptured] = useState({});
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const api = studentApi(token);
@@ -27,12 +28,19 @@ export default function EnvironmentCheck() {
       try {
         const { data } = await api.post("/student/attempt/start");
         setAttempt(data);
+        // Fetch test (incl. proctoring_config) via the student attempt endpoint
+        const { data: full } = await api.get(`/student/attempt/${data.id}`);
+        setTest(full.test);
       } catch (e) {
         toast.error(e?.response?.data?.detail || "Cannot start attempt");
       }
     })();
     // eslint-disable-next-line
   }, []);
+
+  const pc = test?.proctoring_config || {};
+  const requireId = pc.id_ocr !== false;
+  const requireEnvScan = pc.env_scan_360 !== false;
 
   const enableCam = async () => {
     try {
@@ -85,8 +93,9 @@ export default function EnvironmentCheck() {
     }
   };
 
-  const allEnvDone = DIRECTIONS.every((d) => envCaptured[d]);
-  const canProceed = camOk && idUploaded && allEnvDone;
+  const allEnvDone = !requireEnvScan || DIRECTIONS.every((d) => envCaptured[d]);
+  const idOk = !requireId || idUploaded;
+  const canProceed = camOk && idOk && allEnvDone;
 
   const proceed = () => {
     stopAllTracks(stream);
@@ -111,7 +120,7 @@ export default function EnvironmentCheck() {
         </p>
 
         <div className="mt-10 grid lg:grid-cols-3 gap-6">
-          {/* Camera */}
+          {/* Camera (always on - needed for recording & other checks) */}
           <Step
             number="01"
             icon={Camera}
@@ -134,15 +143,16 @@ export default function EnvironmentCheck() {
             )}
           </Step>
 
-          {/* ID Card */}
-          <Step
-            number="02"
-            icon={IdCard}
-            title="Upload student ID card"
-            done={idUploaded}
-            testid="step-id"
-            disabled={!camOk}
-          >
+          {/* ID Card — gated by pc.id_ocr */}
+          {requireId && (
+            <Step
+              number="02"
+              icon={IdCard}
+              title="Upload student ID card"
+              done={idUploaded}
+              testid="step-id"
+              disabled={!camOk}
+            >
             <div className="bg-slate-50 border border-dashed border-slate-300 rounded-sm p-6 text-center">
               {idUploaded && idOCR ? (
                 <div className="text-sm">
@@ -172,17 +182,19 @@ export default function EnvironmentCheck() {
                 </span>
               </label>
             </div>
-          </Step>
+            </Step>
+          )}
 
-          {/* 360 scan */}
-          <Step
-            number="03"
-            icon={Rotate3D}
-            title="360° environment scan"
-            done={allEnvDone}
-            testid="step-360"
-            disabled={!camOk}
-          >
+          {/* 360 scan — gated by pc.env_scan_360 */}
+          {requireEnvScan && (
+            <Step
+              number={requireId ? "03" : "02"}
+              icon={Rotate3D}
+              title="360° environment scan"
+              done={allEnvDone}
+              testid="step-360"
+              disabled={!camOk}
+            >
             <p className="text-sm text-slate-600">Capture four directions so we can verify your surroundings.</p>
             <div className="grid grid-cols-2 gap-2 mt-4">
               {DIRECTIONS.map((d) => (
@@ -200,6 +212,7 @@ export default function EnvironmentCheck() {
               ))}
             </div>
           </Step>
+          )}
         </div>
 
         <div className="mt-12 p-8 bg-[#0A2540] rounded-sm flex items-center justify-between text-white">

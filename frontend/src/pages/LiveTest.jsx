@@ -35,6 +35,12 @@ export default function LiveTest() {
   const ansTimerRef = useRef(null);
   const answerStartRef = useRef(0);
   const currentAnswerRecorderStreamRef = useRef(null);
+  const gazeTimerRef = useRef(null);
+  const afpStateRef = useRef({ quietSince: null });
+
+  // Proctoring config — true by default if not specified
+  const pc = test?.proctoring_config || {};
+  const on = (k) => pc[k] !== false;
 
   // Load attempt
   useEffect(() => {
@@ -67,25 +73,38 @@ export default function LiveTest() {
     } catch (e) {}
   }, [attempt, token]);
 
-  // Lockdown: fullscreen, visibility, blur listeners
+  // Lockdown: fullscreen, visibility, blur listeners — gated per proctoring_config
   useEffect(() => {
+    if (!test) return;
+    const handlers = [];
     const onVisibility = () => {
       if (document.hidden) logEvent("tab_switch", "high", "Tab hidden");
     };
     const onBlur = () => logEvent("window_blur", "medium", "Window blurred");
     const onContext = (e) => e.preventDefault();
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("blur", onBlur);
-    window.addEventListener("contextmenu", onContext);
-    const onFsChange = () => { if (!document.fullscreenElement) logEvent("fullscreen_exit", "high", "Exited fullscreen"); };
-    document.addEventListener("fullscreenchange", onFsChange);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("blur", onBlur);
-      window.removeEventListener("contextmenu", onContext);
-      document.removeEventListener("fullscreenchange", onFsChange);
+    const onFsChange = () => {
+      if (!document.fullscreenElement) logEvent("fullscreen_exit", "high", "Exited fullscreen");
     };
-  }, [logEvent]);
+
+    if (on("tab_switch_detection")) {
+      document.addEventListener("visibilitychange", onVisibility);
+      window.addEventListener("blur", onBlur);
+      handlers.push(() => {
+        document.removeEventListener("visibilitychange", onVisibility);
+        window.removeEventListener("blur", onBlur);
+      });
+    }
+    if (on("fullscreen_lockdown")) {
+      document.addEventListener("fullscreenchange", onFsChange);
+      handlers.push(() => document.removeEventListener("fullscreenchange", onFsChange));
+    }
+    // Context-menu disable is always minor hygiene, not a detector
+    window.addEventListener("contextmenu", onContext);
+    handlers.push(() => window.removeEventListener("contextmenu", onContext));
+
+    return () => handlers.forEach((fn) => fn());
+    // eslint-disable-next-line
+  }, [logEvent, test]);
 
   const startCapturing = async () => {
     try {
@@ -93,33 +112,87 @@ export default function LiveTest() {
       camStreamRef.current = cam;
       if (camVideoRef.current) { camVideoRef.current.srcObject = cam; camVideoRef.current.play(); }
 
-      // Virtual camera heuristic
-      const vt = cam.getVideoTracks()[0];
-      const lbl = (vt?.label || "").toLowerCase();
-      if (lbl.includes("virtual") || lbl.includes("obs") || lbl.includes("snap")) {
-        logEvent("virtual_camera", "high", `Suspicious device: ${vt.label}`);
+      // Virtual camera heuristic — gated
+      if (on("virtual_camera_detection")) {
+        const vt = cam.getVideoTracks()[0];
+        const lbl = (vt?.label || "").toLowerCase();
+        if (lbl.includes("virtual") || lbl.includes("obs") || lbl.includes("snap") || lbl.includes("manycam") || lbl.includes("xsplit")) {
+          logEvent("virtual_camera", "high", `Suspicious device: ${vt.label}`);
+        }
       }
 
-      const scr = await getScreenStream();
-      screenStreamRef.current = scr;
-      scr.getVideoTracks()[0].onended = () => logEvent("fullscreen_exit", "high", "Screen share stopped");
+      // Screen recording — gated
+      if (on("screen_recording")) {
+        const scr = await getScreenStream();
+        screenStreamRef.current = scr;
+        scr.getVideoTracks()[0].onended = () => logEvent("fullscreen_exit", "high", "Screen share stopped");
+        const scrRec = new ChunkedRecorder(scr, pickMime(true));
+        scrRec.start();
+        screenRecorderRef.current = scrRec;
+      }
 
-      // Start main recorders (continuous)
-      const camRec = new ChunkedRecorder(cam, pickMime(true));
-      camRec.start();
-      webcamRecorderRef.current = camRec;
-      const scrRec = new ChunkedRecorder(scr, pickMime(true));
-      scrRec.start();
-      screenRecorderRef.current = scrRec;
+      // Webcam recording — gated
+      if (on("webcam_recording")) {
+        const camRec = new ChunkedRecorder(cam, pickMime(true));
+        camRec.start();
+        webcamRecorderRef.current = camRec;
+      }
 
-      // Try fullscreen
-      try { await document.documentElement.requestFullscreen(); } catch (e) {}
+      // Fullscreen lockdown — gated
+      if (on("fullscreen_lockdown")) {
+        try { await document.documentElement.requestFullscreen(); } catch (e) {}
+      }
+
+      // Gaze detection via FaceDetector API if available — gated
+      if (on("gaze_detection")) startGazeDetection();
 
       setPhase("listening");
       startQuestion(0);
     } catch (e) {
       toast.error("Camera or screen permission denied — cannot start test.");
     }
+  };
+
+  const startGazeDetection = () => {
+    if (typeof window === "undefined" || typeof window.FaceDetector === "undefined") {
+      return; // browser doesn't support FaceDetector — silently skip
+    }
+    let detector;
+    try {
+      detector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 3 });
+    } catch (e) { return; }
+    const canvas = document.createElement("canvas");
+    let awaySince = null;
+    let multiSince = null;
+    gazeTimerRef.current = setInterval(async () => {
+      try {
+        const v = camVideoRef.current;
+        if (!v || v.readyState < 2) return;
+        canvas.width = Math.max(160, (v.videoWidth || 320) / 3);
+        canvas.height = Math.max(120, (v.videoHeight || 240) / 3);
+        canvas.getContext("2d").drawImage(v, 0, 0, canvas.width, canvas.height);
+        const faces = await detector.detect(canvas);
+        const now = Date.now();
+        if (faces.length === 0) {
+          if (!awaySince) awaySince = now;
+          else if (now - awaySince > 2000) {
+            logEvent("gaze_away", "medium", "Face not detected for >2s");
+            awaySince = now;
+          }
+          multiSince = null;
+        } else if (faces.length > 1) {
+          if (!multiSince) multiSince = now;
+          else if (now - multiSince > 1500) {
+            logEvent("gaze_away", "high", `Multiple faces detected (${faces.length})`);
+            multiSince = now;
+          }
+          awaySince = null;
+        } else {
+          awaySince = null;
+          multiSince = null;
+        }
+      } catch (e) {}
+    }, 1500);
   };
 
   const startQuestion = (idx) => {
@@ -146,13 +219,31 @@ export default function LiveTest() {
     vad.start();
     vadRef.current = vad;
 
-    // Level poller (UI)
+    // Level poller (UI) + Audio fingerprinting heuristic
     const lvlTick = setInterval(() => {
       if (vadRef.current) {
-        setVadLevel(vadRef.current.level || 0);
-        setVadActive(vadRef.current.active || false);
+        const lvl = vadRef.current.level || 0;
+        const active = vadRef.current.active || false;
+        setVadLevel(lvl);
+        setVadActive(active);
+
+        // Audio fingerprinting — detect secondary voice / whispers.
+        // Heuristic: a faint but sustained audio level (between 0.010 and 0.022)
+        // during the listening phase (primary speaker hasn't started yet)
+        // suggests a nearby voice feeding the candidate an answer.
+        if (on("audio_fingerprinting") && phaseRef.current === "listening") {
+          if (lvl > 0.010 && lvl < 0.022) {
+            if (!afpStateRef.current.quietSince) afpStateRef.current.quietSince = Date.now();
+            else if (Date.now() - afpStateRef.current.quietSince > 1200) {
+              logEvent("secondary_voice", "medium", `Background voice detected (rms=${lvl.toFixed(3)})`);
+              afpStateRef.current.quietSince = Date.now();
+            }
+          } else {
+            afpStateRef.current.quietSince = null;
+          }
+        }
       }
-    }, 120);
+    }, 150);
 
     // TTR countdown
     let left = test.ttr_seconds;
@@ -291,7 +382,8 @@ export default function LiveTest() {
             You're about to enter the exam.
           </h1>
           <p className="text-slate-600 mt-3">
-            Clicking Start will enable full-screen lockdown, webcam, microphone and screen sharing.
+            Clicking Start will enable{on("fullscreen_lockdown") ? " full-screen lockdown," : ""} webcam,
+            microphone{on("screen_recording") ? " and screen sharing" : ""}.
             Please grant all permissions when prompted.
           </p>
           <Button
@@ -302,7 +394,7 @@ export default function LiveTest() {
             <Mic size={18} className="mr-2" /> Start Examination
           </Button>
           <div className="mt-4 text-xs text-slate-500 font-mono">
-            A browser prompt will ask you to share your entire screen.
+            {on("screen_recording") ? "A browser prompt will ask you to share your entire screen." : "Webcam and microphone only — no screen share required."}
           </div>
         </div>
       </div>
