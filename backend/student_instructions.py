@@ -10,7 +10,9 @@ STUDENT_INSTRUCTIONS_HTML = r"""<!doctype html>
   * { box-sizing: border-box; }
   body { font-family: 'Inter', -apple-system, system-ui, sans-serif; color: #0A2540; line-height: 1.55; margin: 0; padding: 32px; background: #fff; }
   .wrap { max-width: 820px; margin: 0 auto; }
-  .hdr { border-bottom: 3px solid #0A2540; padding-bottom: 16px; margin-bottom: 28px; display: flex; justify-content: space-between; align-items: flex-end; }
+  .hdr { border-bottom: 3px solid #0A2540; padding-bottom: 16px; margin-bottom: 28px; display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
+  .hdr-left { display: flex; align-items: center; gap: 16px; }
+  .hdr-logo { height: 56px; width: 56px; object-fit: contain; flex-shrink: 0; }
   .hdr h1 { font-family: 'Fraunces', Georgia, serif; font-size: 36px; margin: 0; letter-spacing: -0.02em; }
   .hdr .sub { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 11px; color: #64748b; letter-spacing: 0.1em; text-transform: uppercase; }
   h2 { font-family: 'Fraunces', Georgia, serif; font-size: 24px; margin: 36px 0 12px; letter-spacing: -0.01em; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; }
@@ -36,9 +38,12 @@ STUDENT_INSTRUCTIONS_HTML = r"""<!doctype html>
 <button class="print-btn no-print" onclick="window.print()">Print / Save as PDF</button>
 <div class="wrap">
   <div class="hdr">
-    <div>
-      <h1>HIMT Oral Assessment</h1>
-      <div class="sub">Student Instructions · Real-time Voice Response (RVR)</div>
+    <div class="hdr-left">
+      <img class="hdr-logo" src="https://customer-assets.emergentagent.com/job_speak-assess-hub/artifacts/de1nva03_HIMT%20LOGO-PNG.png" alt="HIMT Logo" />
+      <div>
+        <h1>HIMT Oral Assessment</h1>
+        <div class="sub">Student Instructions · Real-time Voice Response (RVR)</div>
+      </div>
     </div>
     <div class="sub">v1.0 · 2026</div>
   </div>
@@ -50,7 +55,7 @@ STUDENT_INSTRUCTIONS_HTML = r"""<!doctype html>
     <ul>
       <li>A desktop or laptop with <strong>Chrome or Edge</strong> (Chromium 110+). Firefox/Safari are not supported.</li>
       <li>A working <strong>webcam and microphone</strong>.</li>
-      <li>Your original <strong>HIMT / College ID card</strong> (physical card).</li>
+      <li>Your <strong>original photo ID proof</strong> (any valid government-issued or institutional ID — e.g., HIMT / College ID, Aadhaar, Passport, Driving Licence, Voter ID).</li>
       <li>A <strong>smartphone</strong> (optional but recommended for the 360° room scan).</li>
       <li>A quiet, well-lit room with no other people.</li>
       <li>A stable internet connection (minimum 2 Mbps upload).</li>
@@ -79,7 +84,7 @@ STUDENT_INSTRUCTIONS_HTML = r"""<!doctype html>
     <li>Disable browser extensions (especially ad-blockers, password managers, and screen-share extensions).</li>
     <li>Plug in your laptop to a power source (test runs 30–60 minutes).</li>
     <li>Sit with good lighting on your face. Face a plain wall if possible.</li>
-    <li>Keep your ID card, a glass of water, and a handkerchief within reach — nothing else on the desk.</li>
+    <li>Keep your photo ID, a glass of water, and a handkerchief within reach — nothing else on the desk.</li>
     <li>Inform people at home that you should not be disturbed.</li>
   </ol>
 
@@ -103,8 +108,8 @@ STUDENT_INSTRUCTIONS_HTML = r"""<!doctype html>
   <h2>5 · Pre-flight Step 02 — Verify Identity (Live)</h2>
   <p>You'll see a <strong>live camera preview with a dashed box labelled "HOLD ID HERE"</strong>. You have two options:</p>
   <ol>
-    <li><strong>Capture from Camera</strong> (recommended): Hold your ID card steadily inside the dashed box. Click <strong>Capture from Camera</strong>. The snapshot is OCR'd by AI.</li>
-    <li><strong>Upload photo</strong>: If your webcam image is blurry, take a clearer photo with your phone and upload the image file.</li>
+    <li><strong>Capture from Camera</strong> (recommended): Hold your photo ID steadily inside the dashed box. Click <strong>Capture from Camera</strong>. The snapshot is OCR'd by AI.</li>
+    <li><strong>Upload photo</strong>: If your webcam image is blurry, take a clearer photo of your ID with your phone and upload the image file.</li>
   </ol>
   <div class="ok">
     The AI reads the name on your ID and compares it with your assigned name. <strong>A match of ≥ 75% is required.</strong> Case, punctuation, and name order do not matter — only the actual letters.
@@ -181,7 +186,7 @@ STUDENT_INSTRUCTIONS_HTML = r"""<!doctype html>
       <td>Tab switching, minimising, Alt-Tab</td>
     </tr>
     <tr>
-      <td>Using your original ID card</td>
+      <td>Using your original photo ID proof</td>
       <td>Second monitor / external display</td>
     </tr>
     <tr>
@@ -214,7 +219,7 @@ STUDENT_INSTRUCTIONS_HTML = r"""<!doctype html>
     <tr><th>Problem</th><th>Fix</th></tr>
     <tr><td>"Camera permission denied"</td><td>Click 🔒 in address bar → Camera: Allow → refresh page</td></tr>
     <tr><td>Only audio is captured, no video</td><td>Another app (Zoom/Teams) has the camera. Close it completely and refresh.</td></tr>
-    <tr><td>ID name doesn't match</td><td>Re-capture the correct student's ID with good lighting.</td></tr>
+    <tr><td>ID name doesn't match</td><td>Re-capture the correct candidate's photo ID with good lighting.</td></tr>
     <tr><td>Phone QR won't open</td><td>Both laptop and phone must be online. Try switching phone to mobile data.</td></tr>
     <tr><td>Question freezes</td><td>Refresh the page once. Your attempt resumes from the same question.</td></tr>
     <tr><td>Transcription looks wrong</td><td>That's expected — your audio is also recorded. The human evaluator listens to the actual speech.</td></tr>
