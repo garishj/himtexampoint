@@ -239,8 +239,14 @@ export default function AdminDashboard() {
               onOpen={(a) => nav(`/admin/attempts/${a.id}`)}
               onRefresh={async () => {
                 if (!activeTestId) return;
-                const { data } = await adminApi().get(`/admin/attempts?test_id=${activeTestId}`);
-                setAttempts(data);
+                // Refresh BOTH attempts and ranksheet — deleting attempts must
+                // immediately drop those candidates from the rank sheet too.
+                const [att, rs] = await Promise.all([
+                  adminApi().get(`/admin/attempts?test_id=${activeTestId}`),
+                  adminApi().get(`/admin/tests/${activeTestId}/ranksheet`),
+                ]);
+                setAttempts(att.data);
+                setRanksheet(rs.data);
               }}
             />
           </TabsContent>
