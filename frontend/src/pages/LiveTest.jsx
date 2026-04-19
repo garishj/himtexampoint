@@ -151,7 +151,23 @@ export default function LiveTest() {
 
       // Screen recording — gated, with watermark overlay (Name · Student ID · IP)
       if (on("screen_recording")) {
-        const scr = await getScreenStream();
+        let scr;
+        try {
+          scr = await getScreenStream();
+        } catch (e) {
+          if (e && e.name === "ScreenSurfaceError") {
+            toast.error(
+              "You selected a tab or single window. HIMT requires sharing your ENTIRE SCREEN (monitor). Please click Start Examination again and choose the 'Entire Screen' option.",
+              { duration: 12000 },
+            );
+          } else if (e && e.name === "NotAllowedError") {
+            toast.error("Screen share was cancelled. The test cannot continue without full-screen sharing.", { duration: 10000 });
+          } else {
+            toast.error("Screen share failed. Please try again and pick 'Entire Screen'.", { duration: 10000 });
+          }
+          stopAllTracks(camStreamRef.current);
+          return;
+        }
         screenStreamRef.current = scr;
         scr.getVideoTracks()[0].onended = () => logEvent("fullscreen_exit", "high", "Screen share stopped");
 
@@ -352,20 +368,38 @@ export default function LiveTest() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (SpeechRec) {
       try {
-        const r = new SpeechRec();
-        r.lang = "en-IN";
-        r.continuous = true;
-        r.interimResults = true;
-        r.onresult = (ev) => {
-          let finalText = "";
-          for (let i = ev.resultIndex; i < ev.results.length; i++) {
-            if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript + " ";
-          }
-          if (finalText) transcriptRef.current += finalText;
+        // Chrome auto-terminates SpeechRecognition after ~60s of silence and
+        // occasionally mid-stream. Auto-restart as long as we're still in the
+        // "recording" phase so we don't lose the candidate's voice.
+        const createAndStart = () => {
+          const r = new SpeechRec();
+          r.lang = "en-IN";
+          r.continuous = true;
+          r.interimResults = true;
+          r.onresult = (ev) => {
+            let finalText = "";
+            for (let i = ev.resultIndex; i < ev.results.length; i++) {
+              if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript + " ";
+            }
+            if (finalText) transcriptRef.current += finalText;
+          };
+          r.onerror = (e) => {
+            // "no-speech" and "aborted" are benign — let onend handle restart.
+            if (e && e.error && e.error !== "no-speech" && e.error !== "aborted") {
+              console.warn("SpeechRec error:", e.error);
+            }
+          };
+          r.onend = () => {
+            // If we're still recording this answer, immediately restart the
+            // recognizer — Chrome kills it after ~60s of silence.
+            if (phaseRef.current === "recording" && recognitionRef.current === r) {
+              try { createAndStart(); } catch (e) { /* noop */ }
+            }
+          };
+          r.start();
+          recognitionRef.current = r;
         };
-        r.onerror = (e) => console.warn("SpeechRec error:", e.error);
-        r.start();
-        recognitionRef.current = r;
+        createAndStart();
       } catch (e) { /* ignore */ }
     }
 

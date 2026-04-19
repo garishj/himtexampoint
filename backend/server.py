@@ -1052,10 +1052,30 @@ async def submit_answer(
         audio_rec = await _save_upload(file, "answers", attempt_id)
 
     # Prefer free in-browser Web Speech API transcript (zero-cost, real-time).
-    # Fall back to server-side Whisper if the client didn't supply one.
+    # The Emergent LLM proxy's Whisper endpoint returns auth errors in the
+    # current environment, so we deliberately do NOT fall back to server
+    # transcription by default — this keeps the admin grading UI free of
+    # noisy auth-error stack traces. The evaluator can always play back the
+    # audio and transcribe manually if needed. Server-side Whisper is still
+    # reachable when ENABLE_SERVER_WHISPER=1 is set in backend/.env.
     client_text = (client_transcription or "").strip()
-    initial_transcript = client_text if client_text else ("[transcribing…]" if audio_rec else "")
-    initial_status = "done" if client_text else ("pending" if audio_rec else "skipped")
+    enable_whisper = os.environ.get("ENABLE_SERVER_WHISPER", "").lower() in ("1", "true", "yes")
+    if client_text:
+        initial_transcript = client_text
+        initial_status = "done"
+        initial_source = "browser"
+    elif audio_rec and enable_whisper:
+        initial_transcript = "[transcribing…]"
+        initial_status = "pending"
+        initial_source = "whisper"
+    elif audio_rec:
+        initial_transcript = "[No live transcript captured by the browser. Please listen to the recorded audio and score manually.]"
+        initial_status = "no_transcript"
+        initial_source = "audio_only"
+    else:
+        initial_transcript = ""
+        initial_status = "skipped"
+        initial_source = "none"
 
     ans_doc = {
         "id": str(uuid.uuid4()),
@@ -1066,7 +1086,7 @@ async def submit_answer(
         "audio_path": audio_rec["storage_path"] if audio_rec else None,
         "transcription": initial_transcript,
         "transcription_status": initial_status,
-        "transcription_source": "browser" if client_text else ("whisper" if audio_rec else "none"),
+        "transcription_source": initial_source,
         "skipped": skipped_bool,
         "duration_seconds": duration_seconds,
         "ai_score": None,
@@ -1079,8 +1099,12 @@ async def submit_answer(
     await db.answers.insert_one(ans_doc)
     ans_doc.pop("_id", None)
 
-    # Only fall back to server Whisper if the browser didn't transcribe.
-    if audio_rec and not client_text:
+    # Only fall back to server Whisper if the browser didn't transcribe AND
+    # the operator has explicitly opted-in via ENABLE_SERVER_WHISPER. The
+    # default Emergent LLM proxy's Whisper-1 upstream currently returns an
+    # invalid API key and would flood the grading UI with error text — so we
+    # skip it silently by default.
+    if audio_rec and not client_text and enable_whisper:
         background_tasks.add_task(
             _transcribe_answer_task,
             ans_doc["id"],
@@ -1205,7 +1229,14 @@ async def _grade_attempt_task(attempt_id: str):
                 return (0.0, f"[grade error: {e}]")
 
         async def _grade_one(ans):
-            if ans["skipped"] or not ans["transcription"] or ans["transcription"].startswith("[transcription error"):
+            t = ans.get("transcription") or ""
+            if (
+                ans.get("skipped")
+                or ans.get("transcription_status") == "no_transcript"
+                or not t
+                or t.startswith("[transcription error")
+                or t.startswith("[No live transcript")
+            ):
                 return ans["id"], 0.0, "No answer provided / transcription unavailable."
             try:
                 score, fb = await _asyncio.to_thread(_grade_sync, ans)
@@ -1280,6 +1311,33 @@ async def list_attempts(test_id: Optional[str] = None, admin=Depends(require_adm
     q = {"test_id": test_id} if test_id else {}
     items = await db.attempts.find(q, {"_id": 0}).sort("started_at", -1).to_list(500)
     return items
+
+
+@api.post("/admin/attempts/bulk-delete")
+async def bulk_delete_attempts(body: dict, admin=Depends(require_admin)):
+    """Delete multiple attempts and their answers. Body: {ids: [attempt_id, ...]}.
+    Also clears the is_used flag on associated tokens so those students can
+    re-attempt if the admin decides to re-issue their invites.
+    """
+    ids = body.get("ids") or []
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(400, "ids list required")
+    attempts = await db.attempts.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "token_id": 1}).to_list(1000)
+    token_ids = [a["token_id"] for a in attempts if a.get("token_id")]
+    ans_res = await db.answers.delete_many({"attempt_id": {"$in": ids}})
+    evs_res = await db.env_scan_handoffs.delete_many({"attempt_id": {"$in": ids}})
+    att_res = await db.attempts.delete_many({"id": {"$in": ids}})
+    if token_ids:
+        await db.tokens.update_many(
+            {"id": {"$in": token_ids}},
+            {"$set": {"is_used": False, "used_at": None}},
+        )
+    return {
+        "deleted_attempts": att_res.deleted_count,
+        "deleted_answers": ans_res.deleted_count,
+        "deleted_env_scan_handoffs": evs_res.deleted_count,
+        "reset_tokens": len(token_ids),
+    }
 
 
 @api.get("/admin/attempts/{attempt_id}")

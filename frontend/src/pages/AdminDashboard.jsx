@@ -234,7 +234,15 @@ export default function AdminDashboard() {
             }} />
           </TabsContent>
           <TabsContent value="attempts">
-            <AttemptsPanel attempts={attempts} onOpen={(a) => nav(`/admin/attempts/${a.id}`)} />
+            <AttemptsPanel
+              attempts={attempts}
+              onOpen={(a) => nav(`/admin/attempts/${a.id}`)}
+              onRefresh={async () => {
+                if (!activeTestId) return;
+                const { data } = await adminApi().get(`/admin/attempts?test_id=${activeTestId}`);
+                setAttempts(data);
+              }}
+            />
           </TabsContent>
           <TabsContent value="live">
             <LiveMonitorPanel testId={activeTestId} />
@@ -1060,53 +1068,128 @@ function InvitesPanel({ testId, invites, onChange }) {
   );
 }
 
-function AttemptsPanel({ attempts, onOpen }) {
+function AttemptsPanel({ attempts, onOpen, onRefresh }) {
+  const [selected, setSelected] = useState(new Set());
+  const [deleting, setDeleting] = useState(false);
+
+  // Reset selection whenever the attempts list itself changes identity.
+  useEffect(() => { setSelected(new Set()); }, [attempts]);
+
   if (!attempts.length) return <EmptyState title="No attempts yet" desc="Attempts from invited students will appear here." />;
+
+  const toggle = (id) => {
+    const n = new Set(selected);
+    if (n.has(id)) n.delete(id); else n.add(id);
+    setSelected(n);
+  };
+  const allSelected = selected.size === attempts.length;
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(attempts.map((a) => a.id)));
+
+  const bulkDelete = async () => {
+    const ids = Array.from(selected);
+    if (!ids.length) return;
+    const ok = window.confirm(
+      `Delete ${ids.length} attempt(s)? This also removes all answers, recordings, and 360° scan videos for these candidates. The associated invite links will be reset so the students can retake if re-invited. This cannot be undone.`,
+    );
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      const { data } = await adminApi().post("/admin/attempts/bulk-delete", { ids });
+      toast.success(`Deleted ${data.deleted_attempts} attempt(s), ${data.deleted_answers} answer(s), ${data.reset_tokens} token(s) reset.`);
+      setSelected(new Set());
+      if (onRefresh) await onRefresh();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Bulk delete failed");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
-    <div className="mt-6 bg-white border border-slate-200 rounded-sm overflow-hidden">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Student</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead className="font-mono">AI</TableHead>
-            <TableHead className="font-mono">Human</TableHead>
-            <TableHead className="font-mono">Final</TableHead>
-            <TableHead className="font-mono">Flags</TableHead>
-            <TableHead>Submitted</TableHead>
-            <TableHead></TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {attempts.map((a) => (
-            <TableRow key={a.id}>
-              <TableCell>
-                <div className="font-bold text-[#0A2540]">{a.student_name}</div>
-                <div className="text-xs text-slate-500 font-mono">{a.student_email}</div>
-              </TableCell>
-              <TableCell>
-                <Badge className={`rounded-sm ${a.status === "graded" ? "bg-[#0A2540] text-white" : a.status === "submitted" ? "bg-[#2563EB] text-white" : "bg-slate-200 text-slate-700"}`}>
-                  {a.status}
-                </Badge>
-              </TableCell>
-              <TableCell className="font-mono">{a.ai_total_score ?? "—"}</TableCell>
-              <TableCell className="font-mono">{a.human_total_score ?? "—"}</TableCell>
-              <TableCell className="font-mono font-bold">{a.final_score ?? "—"}</TableCell>
-              <TableCell className="font-mono">
-                <span className={(a.proctoring_flags?.length || 0) > 3 ? "text-red-600 font-bold" : ""}>
-                  {a.proctoring_flags?.length || 0}
-                </span>
-              </TableCell>
-              <TableCell className="text-xs text-slate-500">{a.submitted_at ? fmtIST(a.submitted_at) : "—"}</TableCell>
-              <TableCell className="text-right">
-                <Button size="sm" className="bg-[#0A2540] text-white rounded-sm" onClick={() => onOpen(a)} data-testid={`grade-attempt-${a.id}`}>
-                  <Bot size={14} className="mr-1" /> Grade
-                </Button>
-              </TableCell>
+    <div className="mt-6">
+      {selected.size > 0 && (
+        <div className="mb-3 flex items-center justify-between bg-red-50 border border-red-200 rounded-sm px-4 py-2">
+          <span className="text-sm text-red-800 font-mono" data-testid="bulk-selection-banner">
+            {selected.size} selected
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())} className="rounded-sm text-slate-600" data-testid="bulk-clear-btn">
+              Clear
+            </Button>
+            <Button
+              size="sm"
+              onClick={bulkDelete}
+              disabled={deleting}
+              className="bg-red-600 hover:bg-red-700 text-white rounded-sm"
+              data-testid="bulk-delete-attempts-btn"
+            >
+              <Trash2 size={14} className="mr-1.5" />
+              {deleting ? "Deleting..." : `Delete ${selected.size} attempt(s)`}
+            </Button>
+          </div>
+        </div>
+      )}
+      <div className="bg-white border border-slate-200 rounded-sm overflow-hidden">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-10">
+                <Checkbox
+                  checked={allSelected}
+                  onCheckedChange={toggleAll}
+                  data-testid="select-all-attempts"
+                  aria-label="Select all attempts"
+                />
+              </TableHead>
+              <TableHead>Student</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="font-mono">AI</TableHead>
+              <TableHead className="font-mono">Human</TableHead>
+              <TableHead className="font-mono">Final</TableHead>
+              <TableHead className="font-mono">Flags</TableHead>
+              <TableHead>Submitted</TableHead>
+              <TableHead></TableHead>
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+          </TableHeader>
+          <TableBody>
+            {attempts.map((a) => (
+              <TableRow key={a.id} data-state={selected.has(a.id) ? "selected" : undefined}>
+                <TableCell>
+                  <Checkbox
+                    checked={selected.has(a.id)}
+                    onCheckedChange={() => toggle(a.id)}
+                    data-testid={`select-attempt-${a.id}`}
+                    aria-label={`Select attempt for ${a.student_name}`}
+                  />
+                </TableCell>
+                <TableCell>
+                  <div className="font-bold text-[#0A2540]">{a.student_name}</div>
+                  <div className="text-xs text-slate-500 font-mono">{a.student_email}</div>
+                </TableCell>
+                <TableCell>
+                  <Badge className={`rounded-sm ${a.status === "graded" ? "bg-[#0A2540] text-white" : a.status === "submitted" ? "bg-[#2563EB] text-white" : "bg-slate-200 text-slate-700"}`}>
+                    {a.status}
+                  </Badge>
+                </TableCell>
+                <TableCell className="font-mono">{a.ai_total_score ?? "—"}</TableCell>
+                <TableCell className="font-mono">{a.human_total_score ?? "—"}</TableCell>
+                <TableCell className="font-mono font-bold">{a.final_score ?? "—"}</TableCell>
+                <TableCell className="font-mono">
+                  <span className={(a.proctoring_flags?.length || 0) > 3 ? "text-red-600 font-bold" : ""}>
+                    {a.proctoring_flags?.length || 0}
+                  </span>
+                </TableCell>
+                <TableCell className="text-xs text-slate-500">{a.submitted_at ? fmtIST(a.submitted_at) : "—"}</TableCell>
+                <TableCell className="text-right">
+                  <Button size="sm" className="bg-[#0A2540] text-white rounded-sm" onClick={() => onOpen(a)} data-testid={`grade-attempt-${a.id}`}>
+                    <Bot size={14} className="mr-1" /> Grade
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
     </div>
   );
 }

@@ -8,10 +8,35 @@ export async function getCamMicStream() {
 }
 
 export async function getScreenStream() {
-  return navigator.mediaDevices.getDisplayMedia({
-    video: { frameRate: { ideal: 10 } },
+  // Strongly prefer the *entire* monitor. Chrome honors `displaySurface: "monitor"`
+  // as a preselected default; `monitorTypeSurfaces: "include"` + the exclude hints
+  // push the OS picker to surface the monitor option first and de-emphasise
+  // tab / window picks so candidates don't accidentally share only the test tab.
+  const stream = await navigator.mediaDevices.getDisplayMedia({
+    video: {
+      frameRate: { ideal: 10 },
+      displaySurface: "monitor",
+    },
     audio: false,
+    monitorTypeSurfaces: "include",
+    selfBrowserSurface: "exclude",
+    surfaceSwitching: "exclude",
+    systemAudio: "exclude",
   });
+  // Post-check: if the user still picked a tab or a single window, stop the
+  // stream and reject so the caller can re-prompt. This enforces the "entire
+  // screen" rule the proctoring system depends on (can't hide cheat windows).
+  const track = stream.getVideoTracks()[0];
+  const settings = (track && track.getSettings && track.getSettings()) || {};
+  const surface = settings.displaySurface;
+  if (surface && surface !== "monitor") {
+    stream.getTracks().forEach((t) => t.stop());
+    const err = new Error("SCREEN_NOT_MONITOR");
+    err.name = "ScreenSurfaceError";
+    err.surface = surface;
+    throw err;
+  }
+  return stream;
 }
 
 export function supportedMime() {

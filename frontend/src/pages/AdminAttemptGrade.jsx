@@ -8,7 +8,7 @@ import { Badge } from "../components/ui/badge";
 import { Logo, Overline, RecordingDot } from "../components/himt/Primitives";
 import { fmtIST, fmtISTTime } from "../lib/time";
 import { toast } from "sonner";
-import { ArrowLeft, Bot, UserCheck, Save, RefreshCw, Video, Monitor } from "lucide-react";
+import { ArrowLeft, Bot, UserCheck, Save, RefreshCw, Video, Monitor, ScanSearch, Image as ImageIcon } from "lucide-react";
 
 export default function AdminAttemptGrade() {
   const { attemptId } = useParams();
@@ -126,6 +126,47 @@ export default function AdminAttemptGrade() {
           />
         </div>
 
+        {/* 360° Environment Scan — mobile handoff video OR webcam stills fallback */}
+        {(attempt.env_scan_video_path || (attempt.env_scan_paths && attempt.env_scan_paths.length > 0)) && (
+          <div className="bg-white border border-slate-200 rounded-sm p-5 mb-6" data-testid="env-scan-section">
+            <div className="flex items-center justify-between">
+              <Overline><ScanSearch size={12} className="inline mr-1" /> 360° Environment Scan</Overline>
+              <Badge variant="outline" className="rounded-sm font-mono text-[10px]">
+                {attempt.env_scan_video_path ? "Mobile · Video" : "Webcam · Stills"}
+              </Badge>
+            </div>
+            {attempt.env_scan_video_path && (
+              <div className="mt-3">
+                <video
+                  controls
+                  src={fileUrl(attempt.env_scan_video_path, token)}
+                  className="w-full max-h-[420px] rounded-sm bg-black"
+                  data-testid="env-scan-video"
+                />
+                <div className="text-xs text-slate-500 font-mono mt-2">
+                  10-second 360° room sweep captured via mobile QR handoff.
+                </div>
+              </div>
+            )}
+            {!attempt.env_scan_video_path && attempt.env_scan_paths && attempt.env_scan_paths.length > 0 && (
+              <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-3">
+                {attempt.env_scan_paths.map((s, i) => (
+                  <div key={i} className="border border-slate-200 rounded-sm overflow-hidden" data-testid={`env-scan-still-${i}`}>
+                    <img
+                      src={fileUrl(s.storage_path || s.path, token)}
+                      alt={`Env scan ${s.direction || i + 1}`}
+                      className="w-full aspect-video object-cover bg-slate-100"
+                    />
+                    <div className="px-2 py-1.5 text-[10px] font-mono uppercase tracking-wider text-slate-500 border-t border-slate-200 bg-slate-50 flex items-center gap-1">
+                      <ImageIcon size={11} /> {s.direction || `Still ${i + 1}`}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Split-screen: Answers + Grading */}
         <div className="space-y-5">
           {(attempt.answers || []).map((ans, i) => (
@@ -149,6 +190,9 @@ export default function AdminAttemptGrade() {
                     <Overline>Transcription</Overline>
                     {ans.transcription_source === "browser" && (
                       <Badge variant="outline" className="rounded-sm font-mono text-[10px] border-emerald-300 text-emerald-700">Browser STT · real-time</Badge>
+                    )}
+                    {ans.transcription_source === "audio_only" && (
+                      <Badge variant="outline" className="rounded-sm font-mono text-[10px] border-amber-300 text-amber-700">Audio only · listen & grade</Badge>
                     )}
                     {ans.transcription_source === "whisper" && ans.transcription_status === "done" && (
                       <Badge variant="outline" className="rounded-sm font-mono text-[10px]">Whisper</Badge>
