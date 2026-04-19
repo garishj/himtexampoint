@@ -263,6 +263,65 @@ async def delete_question(qid: str, admin=Depends(require_admin)):
     return {"ok": True}
 
 
+@api.post("/admin/tests/{test_id}/questions/bulk")
+async def bulk_upload_questions(test_id: str, file: UploadFile = File(...), admin=Depends(require_admin)):
+    """CSV bulk import for questions. Headers: text, key_concepts, ideal_answer, max_score
+    key_concepts can be pipe-separated or semicolon-separated."""
+    import csv
+    import io as _io
+    t = await db.tests.find_one({"id": test_id})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    data = await file.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    reader = csv.DictReader(_io.StringIO(text))
+    created, errors = [], []
+    for i, row in enumerate(reader, start=2):
+        try:
+            text_val = (row.get("text") or "").strip()
+            if not text_val:
+                errors.append({"row": i, "error": "empty text"})
+                continue
+            raw_kc = (row.get("key_concepts") or "").strip()
+            kc = [s.strip() for s in raw_kc.replace(";", "|").split("|") if s.strip()]
+            doc = {
+                "id": str(uuid.uuid4()),
+                "test_id": test_id,
+                "text": text_val,
+                "key_concepts": kc,
+                "ideal_answer": (row.get("ideal_answer") or "").strip(),
+                "max_score": float(row.get("max_score") or 10),
+                "created_at": now_iso(),
+            }
+            await db.questions.insert_one(doc)
+            doc.pop("_id", None)
+            created.append(doc)
+        except Exception as e:
+            errors.append({"row": i, "error": str(e)})
+    return {"created": len(created), "errors": errors, "questions": created}
+
+
+@api.get("/admin/questions/sample-csv")
+async def sample_questions_csv(admin=Depends(require_admin)):
+    content = (
+        "text,key_concepts,ideal_answer,max_score\n"
+        "What is the function of a ballast tank?,ballast|stability|water|weight,"
+        "Ballast tanks are compartments that hold water to improve ship stability and trim.,10\n"
+        "Explain SOLAS convention.,SOLAS|safety|life|sea|international,"
+        "Safety of Life at Sea — IMO convention regulating minimum safety standards for merchant ships.,10\n"
+        "What is the purpose of a rudder?,steering|direction|hydrodynamic,"
+        "A rudder is a flat plate that steers the ship by redirecting water flow.,8\n"
+    )
+    return Response(
+        content=content,
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=himt_questions_sample.csv"},
+    )
+
+
 # ---------- Invites (one-time JWT links) ----------
 @api.post("/admin/tests/{test_id}/invite")
 async def create_invite(test_id: str, body: InviteIn, admin=Depends(require_admin)):
@@ -293,6 +352,67 @@ async def create_invite(test_id: str, body: InviteIn, admin=Depends(require_admi
 @api.get("/admin/tests/{test_id}/invites")
 async def list_invites(test_id: str, admin=Depends(require_admin)):
     return await db.tokens.find({"test_id": test_id}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+
+@api.post("/admin/tests/{test_id}/invites/bulk")
+async def bulk_upload_invites(test_id: str, file: UploadFile = File(...), admin=Depends(require_admin)):
+    """CSV bulk import for student invites. Headers: student_name, email"""
+    import csv
+    import io as _io
+    t = await db.tests.find_one({"id": test_id})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    data = await file.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    reader = csv.DictReader(_io.StringIO(text))
+    created, errors = [], []
+    for i, row in enumerate(reader, start=2):
+        try:
+            email = (row.get("email") or "").strip().lower()
+            name = (row.get("student_name") or row.get("name") or "").strip()
+            if not email or not name:
+                errors.append({"row": i, "error": "email and student_name required"})
+                continue
+            token_id = str(uuid.uuid4())
+            jwt_token = make_token(
+                {"sub": token_id, "role": "student", "email": email, "test_id": test_id, "name": name},
+                hours=72,
+            )
+            doc = {
+                "id": token_id,
+                "jwt": jwt_token,
+                "email": email,
+                "student_name": name,
+                "test_id": test_id,
+                "is_used": False,
+                "used_at": None,
+                "created_at": now_iso(),
+                "expires_at": (datetime.now(timezone.utc) + timedelta(hours=72)).isoformat(),
+            }
+            await db.tokens.insert_one(doc)
+            doc.pop("_id", None)
+            created.append(doc)
+        except Exception as e:
+            errors.append({"row": i, "error": str(e)})
+    return {"created": len(created), "errors": errors, "invites": created}
+
+
+@api.get("/admin/invites/sample-csv")
+async def sample_invites_csv(admin=Depends(require_admin)):
+    content = (
+        "student_name,email\n"
+        "Arjun Sharma,arjun.sharma@college.edu\n"
+        "Priya Nair,priya.nair@college.edu\n"
+        "Rahul Verma,rahul.verma@college.edu\n"
+    )
+    return Response(
+        content=content,
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=himt_students_sample.csv"},
+    )
 
 
 # ---------- Student: verify token + start attempt ----------
@@ -604,8 +724,10 @@ async def submit_attempt(
 
 
 async def _grade_attempt_task(attempt_id: str):
-    """Background: grade all answers in parallel via thread-pool, then update attempt."""
+    """Background: grade all answers in parallel via thread-pool, then update attempt.
+    Always finalizes attempt.status even if individual answers fail/timeout."""
     import asyncio as _asyncio
+    ai_total = 0.0
     try:
         answers = await db.answers.find({"attempt_id": attempt_id}, {"_id": 0}).to_list(500)
 
@@ -619,8 +741,8 @@ async def _grade_attempt_task(attempt_id: str):
                 return (0.0, f"[grade error: {e}]")
 
         async def _grade_one(ans):
-            if ans["skipped"] or not ans["transcription"]:
-                return ans["id"], 0.0, "No answer provided or skipped."
+            if ans["skipped"] or not ans["transcription"] or ans["transcription"].startswith("[transcription error"):
+                return ans["id"], 0.0, "No answer provided / transcription unavailable."
             try:
                 score, fb = await _asyncio.to_thread(_grade_sync, ans)
                 return ans["id"], score, fb
@@ -628,18 +750,22 @@ async def _grade_attempt_task(attempt_id: str):
                 return ans["id"], 0.0, f"[grade error: {e}]"
 
         results = await _asyncio.gather(*[_grade_one(a) for a in answers], return_exceptions=True)
-        ai_total = 0.0
         for r in results:
             if isinstance(r, Exception):
                 logger.error(f"Grading task error: {r}")
                 continue
             ans_id, score, fb = r
+            # ALWAYS write ai_score, even when 0 or error — so human grader can proceed.
             await db.answers.update_one(
                 {"id": ans_id},
-                {"$set": {"ai_score": score, "ai_feedback": fb}},
+                {"$set": {"ai_score": float(score), "ai_feedback": fb}},
             )
-            ai_total += score
-
+            ai_total += float(score)
+        logger.info(f"AI grading completed for attempt {attempt_id}: {ai_total}")
+    except Exception as e:
+        logger.error(f"Background grading failed for {attempt_id}: {e}")
+    finally:
+        # ALWAYS finalize attempt status, regardless of any per-answer failures.
         await db.attempts.update_one(
             {"id": attempt_id},
             {"$set": {
@@ -647,13 +773,6 @@ async def _grade_attempt_task(attempt_id: str):
                 "ai_total_score": round(ai_total, 2),
                 "ai_graded_at": now_iso(),
             }},
-        )
-        logger.info(f"AI grading completed for attempt {attempt_id}: {ai_total}")
-    except Exception as e:
-        logger.error(f"Background grading failed for {attempt_id}: {e}")
-        await db.attempts.update_one(
-            {"id": attempt_id},
-            {"$set": {"status": "submitted", "ai_grading_error": str(e)}},
         )
 
 

@@ -12,11 +12,12 @@ import {
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "../components/ui/select";
 import { Badge } from "../components/ui/badge";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../components/ui/table";
-import { Logo, Overline } from "../components/himt/Primitives";
+import { Logo, Overline, StatCard } from "../components/himt/Primitives";
 import { toast } from "sonner";
 import {
   LogOut, Plus, ClipboardList, UsersRound, FileCheck2, Trophy,
-  Copy, Trash2, Pencil, Mail, Link as LinkIcon, Bot,
+  Copy, Trash2, Pencil, Mail, Link as LinkIcon, Bot, Upload, Download,
+  CheckCircle2, Activity, ListChecks,
 } from "lucide-react";
 
 const emptyTest = {
@@ -121,6 +122,14 @@ export default function AdminDashboard() {
             </Select>
             <TestDialog onSaved={loadTests} />
           </div>
+        </div>
+
+        {/* Stat cards */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+          <StatCard label="Tests" value={tests.length} sub="Configured" />
+          <StatCard label="Questions" value={questions.length} sub="In active test" accent="text-[#2563EB]" />
+          <StatCard label="Invites" value={invites.length} sub={`${invites.filter((i) => i.is_used).length} used`} />
+          <StatCard label="Attempts" value={attempts.length} sub={`${attempts.filter((a) => a.status === "graded").length} graded`} accent="text-[#10B981]" />
         </div>
 
         <Tabs value={tab} onValueChange={setTab} className="w-full">
@@ -309,9 +318,40 @@ function QuestionsPanel({ testId, questions, onChange }) {
 
   if (!testId) return <EmptyState title="Select a test" desc="Pick an active test above to manage questions." />;
 
+  const downloadSample = async () => {
+    try {
+      const res = await adminApi().get("/admin/questions/sample-csv", { responseType: "blob" });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement("a"); a.href = url; a.download = "himt_questions_sample.csv"; a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) { toast.error("Download failed"); }
+  };
+
+  const bulkUpload = async (file) => {
+    const fd = new FormData(); fd.append("file", file);
+    try {
+      const { data } = await adminApi().post(`/admin/tests/${testId}/questions/bulk`, fd);
+      toast.success(`${data.created} questions imported${data.errors?.length ? `, ${data.errors.length} errors` : ""}.`);
+      onChange();
+    } catch (e) { toast.error(e?.response?.data?.detail || "Bulk upload failed"); }
+  };
+
   return (
     <div className="mt-6 space-y-4">
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button variant="outline" onClick={downloadSample} className="rounded-sm" data-testid="download-question-sample-btn">
+          <Download size={14} className="mr-1" /> Sample CSV
+        </Button>
+        <label className="cursor-pointer">
+          <input
+            type="file" accept=".csv" className="hidden"
+            onChange={(e) => e.target.files[0] && bulkUpload(e.target.files[0])}
+            data-testid="bulk-question-upload-input"
+          />
+          <span className="inline-flex items-center gap-1 px-3 py-2 bg-white border border-slate-300 rounded-sm text-sm font-medium hover:bg-slate-50">
+            <Upload size={14} /> Bulk Import CSV
+          </span>
+        </label>
         <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) { setEditing(null); setForm(emptyQuestion); } }}>
           <DialogTrigger asChild>
             <Button className="bg-[#2563EB] text-white rounded-sm" data-testid="add-question-btn">
@@ -417,22 +457,64 @@ function InvitesPanel({ testId, invites, onChange }) {
 
   if (!testId) return <EmptyState title="Select a test" desc="Pick an active test above." />;
 
+  const downloadSample = async () => {
+    try {
+      const res = await adminApi().get("/admin/invites/sample-csv", { responseType: "blob" });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement("a"); a.href = url; a.download = "himt_students_sample.csv"; a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) { toast.error("Download failed"); }
+  };
+
+  const bulkUpload = async (file) => {
+    const fd = new FormData(); fd.append("file", file);
+    try {
+      const { data } = await adminApi().post(`/admin/tests/${testId}/invites/bulk`, fd);
+      toast.success(`${data.created} invites generated${data.errors?.length ? `, ${data.errors.length} errors` : ""}.`);
+      onChange();
+    } catch (e) { toast.error(e?.response?.data?.detail || "Bulk upload failed"); }
+  };
+
   return (
     <div className="mt-6 grid lg:grid-cols-3 gap-6">
-      <div className="lg:col-span-1 bg-white border border-slate-200 rounded-sm p-6 h-fit">
-        <Overline>Create one-time link</Overline>
-        <div className="space-y-3 mt-4">
-          <div>
-            <Label>Student name</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} className="rounded-sm" data-testid="invite-name-input" />
+      <div className="lg:col-span-1 space-y-4">
+        <div className="bg-white border border-slate-200 rounded-sm p-6 h-fit">
+          <Overline>Create one-time link</Overline>
+          <div className="space-y-3 mt-4">
+            <div>
+              <Label>Student name</Label>
+              <Input value={name} onChange={(e) => setName(e.target.value)} className="rounded-sm" data-testid="invite-name-input" />
+            </div>
+            <div>
+              <Label>Email</Label>
+              <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="rounded-sm" data-testid="invite-email-input" />
+            </div>
+            <Button onClick={create} disabled={loading} className="w-full bg-[#0A2540] text-white rounded-sm" data-testid="invite-create-btn">
+              <LinkIcon size={14} className="mr-1" /> {loading ? "Generating..." : "Generate Link"}
+            </Button>
           </div>
-          <div>
-            <Label>Email</Label>
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="rounded-sm" data-testid="invite-email-input" />
+        </div>
+
+        <div className="bg-slate-50 border border-slate-200 rounded-sm p-6">
+          <Overline>Bulk import</Overline>
+          <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+            Upload a CSV of students. One-time test links will be generated for each.
+          </p>
+          <div className="flex flex-wrap gap-2 mt-4">
+            <Button variant="outline" onClick={downloadSample} className="rounded-sm" data-testid="download-invite-sample-btn">
+              <Download size={14} className="mr-1" /> Sample CSV
+            </Button>
+            <label className="cursor-pointer">
+              <input
+                type="file" accept=".csv" className="hidden"
+                onChange={(e) => e.target.files[0] && bulkUpload(e.target.files[0])}
+                data-testid="bulk-invite-upload-input"
+              />
+              <span className="inline-flex items-center gap-1 px-3 py-2 bg-[#2563EB] text-white rounded-sm text-sm font-bold">
+                <Upload size={14} /> Upload CSV
+              </span>
+            </label>
           </div>
-          <Button onClick={create} disabled={loading} className="w-full bg-[#0A2540] text-white rounded-sm" data-testid="invite-create-btn">
-            <LinkIcon size={14} className="mr-1" /> {loading ? "Generating..." : "Generate Link"}
-          </Button>
         </div>
       </div>
 

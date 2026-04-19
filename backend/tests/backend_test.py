@@ -374,6 +374,159 @@ class TestGrading:
         assert first["rank"] == 1
 
 
+# ---------- Bulk CSV upload (iteration 4) ----------
+class TestBulkCsv:
+    def test_questions_sample_csv(self, admin_headers):
+        r = requests.get(f"{API}/admin/questions/sample-csv", headers=admin_headers, timeout=15)
+        assert r.status_code == 200
+        assert "text/csv" in r.headers.get("content-type", "")
+        text = r.text
+        first = text.splitlines()[0]
+        assert "text" in first and "key_concepts" in first and "ideal_answer" in first and "max_score" in first
+
+    def test_questions_sample_csv_requires_auth(self):
+        r = requests.get(f"{API}/admin/questions/sample-csv", timeout=15)
+        assert r.status_code == 401
+
+    def test_bulk_upload_questions(self, admin_headers, created_test):
+        csv_text = (
+            "text,key_concepts,ideal_answer,max_score\n"
+            "TEST_BULK Q1?,a|b|c,ideal one,10\n"
+            "TEST_BULK Q2?,x;y;z,ideal two,8\n"
+            ",empty,should fail,5\n"  # error row (empty text)
+        )
+        files = {"file": ("bulk_q.csv", io.BytesIO(csv_text.encode()), "text/csv")}
+        r = requests.post(
+            f"{API}/admin/tests/{created_test['id']}/questions/bulk",
+            headers=admin_headers, files=files, timeout=30,
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["created"] == 2
+        assert len(body["errors"]) == 1
+        assert body["questions"][0]["key_concepts"] == ["a", "b", "c"]
+        # semicolon split should also work
+        assert body["questions"][1]["key_concepts"] == ["x", "y", "z"]
+
+    def test_invites_sample_csv(self, admin_headers):
+        r = requests.get(f"{API}/admin/invites/sample-csv", headers=admin_headers, timeout=15)
+        assert r.status_code == 200
+        assert "text/csv" in r.headers.get("content-type", "")
+        first = r.text.splitlines()[0]
+        assert "student_name" in first and "email" in first
+
+    def test_invites_sample_csv_requires_auth(self):
+        r = requests.get(f"{API}/admin/invites/sample-csv", timeout=15)
+        assert r.status_code == 401
+
+    def test_bulk_upload_invites(self, admin_headers, created_test):
+        u = uuid.uuid4().hex[:4]
+        csv_text = (
+            "student_name,email\n"
+            f"TEST_Bulk A,test_bulk_a_{u}@ex.com\n"
+            f"TEST_Bulk B,test_bulk_b_{u}@ex.com\n"
+            ",missing_name@ex.com\n"  # error row
+        )
+        files = {"file": ("bulk_i.csv", io.BytesIO(csv_text.encode()), "text/csv")}
+        r = requests.post(
+            f"{API}/admin/tests/{created_test['id']}/invites/bulk",
+            headers=admin_headers, files=files, timeout=30,
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["created"] == 2
+        assert len(body["errors"]) == 1
+        for inv in body["invites"]:
+            assert "jwt" in inv and len(inv["jwt"]) > 20
+            assert inv["is_used"] is False
+
+    def test_bulk_upload_questions_invalid_test(self, admin_headers):
+        csv_text = "text,key_concepts,ideal_answer,max_score\nq,a|b,i,10\n"
+        files = {"file": ("x.csv", io.BytesIO(csv_text.encode()), "text/csv")}
+        r = requests.post(
+            f"{API}/admin/tests/NONEXISTENT/questions/bulk",
+            headers=admin_headers, files=files, timeout=15,
+        )
+        assert r.status_code == 404
+
+
+# ---------- Concurrency (iteration 4) ----------
+class TestConcurrency:
+    """Ensure multiple /submit requests can be handled in parallel and the event loop
+    stays responsive (no blocking)."""
+
+    def test_parallel_submits_and_event_loop_responsive(self, admin_headers, created_test, created_questions):
+        import threading
+        import time
+
+        # Create 3 invites → 3 attempts, each with 2 skipped answers, then submit in parallel.
+        tid = created_test["id"]
+        qids = [q["id"] for q in created_questions[:2]]
+        attempts = []
+        for i in range(3):
+            r = requests.post(
+                f"{API}/admin/tests/{tid}/invite",
+                json={"email": f"TEST_conc_{uuid.uuid4().hex[:6]}@ex.com",
+                      "student_name": f"TEST Concurrent {i}"},
+                headers=admin_headers, timeout=30,
+            )
+            assert r.status_code == 200
+            inv = r.json()
+            hdr = {"Authorization": f"Bearer {inv['jwt']}"}
+            sa = requests.post(f"{API}/student/attempt/start", headers=hdr, timeout=30)
+            assert sa.status_code == 200
+            aid = sa.json()["id"]
+            # Submit 2 skipped answers
+            for qid in qids:
+                requests.post(
+                    f"{API}/student/attempt/{aid}/answer",
+                    data={"question_id": qid, "skipped": "true", "duration_seconds": "0"},
+                    headers=hdr, timeout=30,
+                )
+            attempts.append((aid, hdr))
+
+        # Fire parallel /submit
+        results = {}
+
+        def _do_submit(idx, aid, hdr):
+            t0 = time.time()
+            r = requests.post(f"{API}/student/attempt/{aid}/submit", headers=hdr, timeout=30)
+            results[idx] = (r.status_code, time.time() - t0)
+
+        threads = [threading.Thread(target=_do_submit, args=(i, aid, hdr))
+                   for i, (aid, hdr) in enumerate(attempts)]
+        for t in threads:
+            t.start()
+        # While grading in background, hit a lightweight public endpoint to confirm event loop is alive
+        time.sleep(0.5)
+        t0 = time.time()
+        r = requests.get(f"{API}/", timeout=10)
+        loop_resp_time = time.time() - t0
+        assert r.status_code == 200, "Event loop appears blocked during background grading"
+        assert loop_resp_time < 5, f"Root GET took {loop_resp_time:.1f}s — event loop stalled"
+
+        for t in threads:
+            t.join(timeout=30)
+        for idx, (sc, el) in results.items():
+            assert sc == 200, f"submit {idx} failed: {sc}"
+            assert el < 15, f"submit {idx} too slow: {el:.1f}s"
+
+        # Poll each attempt until status=='submitted'
+        deadline = time.time() + 120
+        pending = {aid: hdr for aid, hdr in attempts}
+        while pending and time.time() < deadline:
+            done = []
+            for aid, hdr in pending.items():
+                rr = requests.get(f"{API}/student/attempt/{aid}/status", headers=hdr, timeout=15)
+                if rr.status_code == 200 and rr.json().get("status") == "submitted":
+                    done.append(aid)
+            for aid in done:
+                pending.pop(aid)
+            if pending:
+                time.sleep(2)
+        assert not pending, f"Attempts stuck grading: {list(pending.keys())}"
+
+
 # ---------- Cleanup ----------
 @pytest.fixture(scope="session", autouse=True)
 def cleanup(admin_headers, request):
