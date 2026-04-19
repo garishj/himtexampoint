@@ -130,6 +130,11 @@ export default function LiveTest() {
     setAnswerLeft(test.answer_duration_seconds);
     setVadActive(false);
 
+    // Heartbeat to admin live monitor
+    if (attempt) {
+      studentApi(token).post(`/student/attempt/${attempt.id}/heartbeat`, { current_question_index: idx }).catch(() => {});
+    }
+
     // VAD
     const audioOnly = new MediaStream(camStreamRef.current.getAudioTracks());
     const vad = new VAD(audioOnly, {

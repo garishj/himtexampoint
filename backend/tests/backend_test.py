@@ -527,6 +527,150 @@ class TestConcurrency:
         assert not pending, f"Attempts stuck grading: {list(pending.keys())}"
 
 
+# ---------- Iteration 4: batch, export-csv, live-progress, heartbeat ----------
+class TestIteration4:
+    def test_invite_accepts_batch(self, admin_headers, created_test):
+        r = requests.post(
+            f"{API}/admin/tests/{created_test['id']}/invite",
+            json={"email": f"TEST_batch_{uuid.uuid4().hex[:6]}@ex.com",
+                  "student_name": "TEST Batch Student",
+                  "batch": "DNS-2026-A"},
+            headers=admin_headers, timeout=15,
+        )
+        assert r.status_code == 200, r.text
+        inv = r.json()
+        assert inv["batch"] == "DNS-2026-A"
+        pytest.shared_batch_invite = inv
+
+    def test_bulk_upload_invites_with_batch(self, admin_headers, created_test):
+        u = uuid.uuid4().hex[:4]
+        csv_text = (
+            "student_name,email,batch\n"
+            f"TEST_BatchA,testb_a_{u}@ex.com,DNS-2026-A\n"
+            f"TEST_BatchB,testb_b_{u}@ex.com,DNS-2026-B\n"
+        )
+        files = {"file": ("bulk_b.csv", io.BytesIO(csv_text.encode()), "text/csv")}
+        r = requests.post(
+            f"{API}/admin/tests/{created_test['id']}/invites/bulk",
+            headers=admin_headers, files=files, timeout=30,
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["created"] == 2
+        batches = {inv["batch"] for inv in body["invites"]}
+        assert batches == {"DNS-2026-A", "DNS-2026-B"}
+
+    def test_invites_sample_csv_has_batch(self, admin_headers):
+        r = requests.get(f"{API}/admin/invites/sample-csv", headers=admin_headers, timeout=15)
+        assert r.status_code == 200
+        first = r.text.splitlines()[0]
+        assert "batch" in first
+
+    def test_export_invites_csv(self, admin_headers, created_test):
+        r = requests.get(
+            f"{API}/admin/tests/{created_test['id']}/invites/export-csv",
+            params={"request_host": "https://host.example.com"},
+            headers=admin_headers, timeout=30,
+        )
+        assert r.status_code == 200, r.text
+        assert "text/csv" in r.headers.get("content-type", "")
+        lines = r.text.splitlines()
+        header = lines[0]
+        for col in ["student_name", "email", "batch", "status", "test_link", "token", "created_at"]:
+            assert col in header, f"Missing column {col} in export header: {header}"
+        # At least one row should contain the request_host-prefixed link
+        assert any("https://host.example.com/exam/" in ln for ln in lines[1:]), "test_link missing host prefix"
+
+    def test_export_invites_csv_requires_auth(self, created_test):
+        r = requests.get(f"{API}/admin/tests/{created_test['id']}/invites/export-csv", timeout=15)
+        assert r.status_code == 401
+
+    def test_live_progress_and_heartbeat(self, admin_headers, created_test, created_questions):
+        # Create invite with batch
+        r = requests.post(
+            f"{API}/admin/tests/{created_test['id']}/invite",
+            json={"email": f"TEST_live_{uuid.uuid4().hex[:6]}@ex.com",
+                  "student_name": "TEST Live Student",
+                  "batch": "LIVE-BATCH-1"},
+            headers=admin_headers, timeout=15,
+        )
+        assert r.status_code == 200
+        inv = r.json()
+        hdr = {"Authorization": f"Bearer {inv['jwt']}"}
+        # Start attempt
+        sa = requests.post(f"{API}/student/attempt/start", headers=hdr, timeout=30)
+        assert sa.status_code == 200
+        attempt = sa.json()
+        assert attempt.get("batch") == "LIVE-BATCH-1", "attempt didn't inherit batch"
+        aid = attempt["id"]
+
+        # Heartbeat
+        hb = requests.post(
+            f"{API}/student/attempt/{aid}/heartbeat",
+            json={"current_question_index": 1},
+            headers=hdr, timeout=15,
+        )
+        assert hb.status_code == 200, hb.text
+        assert hb.json().get("ok") is True
+
+        # Live progress
+        lp = requests.get(
+            f"{API}/admin/tests/{created_test['id']}/live-progress",
+            headers=admin_headers, timeout=15,
+        )
+        assert lp.status_code == 200, lp.text
+        data = lp.json()
+        assert data["test_id"] == created_test["id"]
+        assert "active_count" in data and "grading_count" in data and "submitted_count" in data
+        assert "rows" in data
+        row = next((r for r in data["rows"] if r["attempt_id"] == aid), None)
+        assert row is not None, "new attempt not in live-progress rows"
+        assert row["batch"] == "LIVE-BATCH-1"
+        assert row["current_question_index"] == 1
+        assert row["status"] == "in_progress"
+        assert "elapsed_seconds" in row and row["elapsed_seconds"] >= 0
+        assert "answered_count" in row
+        assert "proctoring_flags_count" in row
+
+    def test_live_progress_requires_auth(self, created_test):
+        r = requests.get(f"{API}/admin/tests/{created_test['id']}/live-progress", timeout=15)
+        assert r.status_code == 401
+
+    def test_heartbeat_requires_auth(self):
+        r = requests.post(
+            f"{API}/student/attempt/{uuid.uuid4()}/heartbeat",
+            json={"current_question_index": 0}, timeout=15,
+        )
+        assert r.status_code == 401
+
+    def test_heartbeat_ownership_check(self, admin_headers, created_test):
+        # Create invite A and B
+        rA = requests.post(
+            f"{API}/admin/tests/{created_test['id']}/invite",
+            json={"email": f"TEST_ownA_{uuid.uuid4().hex[:4]}@ex.com", "student_name": "A"},
+            headers=admin_headers, timeout=15,
+        )
+        rB = requests.post(
+            f"{API}/admin/tests/{created_test['id']}/invite",
+            json={"email": f"TEST_ownB_{uuid.uuid4().hex[:4]}@ex.com", "student_name": "B"},
+            headers=admin_headers, timeout=15,
+        )
+        assert rA.status_code == 200 and rB.status_code == 200
+        invA, invB = rA.json(), rB.json()
+        hdrA = {"Authorization": f"Bearer {invA['jwt']}"}
+        hdrB = {"Authorization": f"Bearer {invB['jwt']}"}
+        saA = requests.post(f"{API}/student/attempt/start", headers=hdrA, timeout=30)
+        assert saA.status_code == 200
+        aidA = saA.json()["id"]
+        # Student B hits A's heartbeat → 404
+        hb = requests.post(
+            f"{API}/student/attempt/{aidA}/heartbeat",
+            json={"current_question_index": 2},
+            headers=hdrB, timeout=15,
+        )
+        assert hb.status_code == 404, f"Expected 404 ownership reject, got {hb.status_code}"
+
+
 # ---------- Cleanup ----------
 @pytest.fixture(scope="session", autouse=True)
 def cleanup(admin_headers, request):

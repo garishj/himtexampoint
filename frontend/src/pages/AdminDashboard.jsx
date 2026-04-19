@@ -12,6 +12,7 @@ import {
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "../components/ui/select";
 import { Badge } from "../components/ui/badge";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../components/ui/table";
+import { Progress } from "../components/ui/progress";
 import { Logo, Overline, StatCard } from "../components/himt/Primitives";
 import { toast } from "sonner";
 import {
@@ -146,6 +147,9 @@ export default function AdminDashboard() {
             <TabsTrigger value="attempts" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-attempts">
               <UsersRound size={14} className="mr-1.5" /> Attempts
             </TabsTrigger>
+            <TabsTrigger value="live" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-live">
+              <Activity size={14} className="mr-1.5" /> Live Monitor
+            </TabsTrigger>
             <TabsTrigger value="rank" className="rounded-sm data-[state=active]:bg-[#0A2540] data-[state=active]:text-white" data-testid="tab-rank">
               <Trophy size={14} className="mr-1.5" /> Rank Sheet
             </TabsTrigger>
@@ -168,6 +172,9 @@ export default function AdminDashboard() {
           </TabsContent>
           <TabsContent value="attempts">
             <AttemptsPanel attempts={attempts} onOpen={(a) => nav(`/admin/attempts/${a.id}`)} />
+          </TabsContent>
+          <TabsContent value="live">
+            <LiveMonitorPanel testId={activeTestId} />
           </TabsContent>
           <TabsContent value="rank">
             <RanksheetPanel ranksheet={ranksheet} />
@@ -434,13 +441,15 @@ function QuestionsPanel({ testId, questions, onChange }) {
 function InvitesPanel({ testId, invites, onChange }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
+  const [batch, setBatch] = useState("");
+  const [batchFilter, setBatchFilter] = useState("all");
   const [loading, setLoading] = useState(false);
 
   const create = async () => {
     if (!email || !name) return toast.error("Name and email required");
     setLoading(true);
     try {
-      await adminApi().post(`/admin/tests/${testId}/invite`, { email, student_name: name });
+      await adminApi().post(`/admin/tests/${testId}/invite`, { email, student_name: name, batch: batch || null });
       toast.success("Invite created");
       setEmail(""); setName("");
       onChange();
@@ -455,6 +464,9 @@ function InvitesPanel({ testId, invites, onChange }) {
     toast.success("Link copied");
   };
 
+  const batches = Array.from(new Set(invites.map((i) => i.batch).filter(Boolean))).sort();
+  const filtered = batchFilter === "all" ? invites : invites.filter((i) => (i.batch || "") === batchFilter);
+
   if (!testId) return <EmptyState title="Select a test" desc="Pick an active test above." />;
 
   const downloadSample = async () => {
@@ -464,6 +476,20 @@ function InvitesPanel({ testId, invites, onChange }) {
       const a = document.createElement("a"); a.href = url; a.download = "himt_students_sample.csv"; a.click();
       URL.revokeObjectURL(url);
     } catch (e) { toast.error("Download failed"); }
+  };
+
+  const exportInvites = async () => {
+    try {
+      const origin = window.location.origin;
+      const res = await adminApi().get(
+        `/admin/tests/${testId}/invites/export-csv?request_host=${encodeURIComponent(origin)}`,
+        { responseType: "blob" }
+      );
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement("a"); a.href = url; a.download = "himt_invites_export.csv"; a.click();
+      URL.revokeObjectURL(url);
+      toast.success("Invites CSV downloaded");
+    } catch (e) { toast.error("Export failed"); }
   };
 
   const bulkUpload = async (file) => {
@@ -489,6 +515,10 @@ function InvitesPanel({ testId, invites, onChange }) {
               <Label>Email</Label>
               <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="rounded-sm" data-testid="invite-email-input" />
             </div>
+            <div>
+              <Label>Batch (optional)</Label>
+              <Input value={batch} onChange={(e) => setBatch(e.target.value)} className="rounded-sm font-mono" placeholder="DNS-2026-A" data-testid="invite-batch-input" />
+            </div>
             <Button onClick={create} disabled={loading} className="w-full bg-[#0A2540] text-white rounded-sm" data-testid="invite-create-btn">
               <LinkIcon size={14} className="mr-1" /> {loading ? "Generating..." : "Generate Link"}
             </Button>
@@ -498,7 +528,7 @@ function InvitesPanel({ testId, invites, onChange }) {
         <div className="bg-slate-50 border border-slate-200 rounded-sm p-6">
           <Overline>Bulk import</Overline>
           <p className="text-xs text-slate-600 mt-2 leading-relaxed">
-            Upload a CSV of students. One-time test links will be generated for each.
+            Upload a CSV of students (student_name, email, batch). One-time test links will be generated for each.
           </p>
           <div className="flex flex-wrap gap-2 mt-4">
             <Button variant="outline" onClick={downloadSample} className="rounded-sm" data-testid="download-invite-sample-btn">
@@ -516,10 +546,33 @@ function InvitesPanel({ testId, invites, onChange }) {
             </label>
           </div>
         </div>
+
+        {invites.length > 0 && (
+          <Button variant="outline" onClick={exportInvites} className="w-full rounded-sm" data-testid="export-invites-btn">
+            <Download size={14} className="mr-1" /> Export Invites + Links
+          </Button>
+        )}
       </div>
 
       <div className="lg:col-span-2">
-        {!invites.length ? (
+        {batches.length > 0 && (
+          <div className="flex items-center gap-3 mb-3">
+            <Label className="text-xs tracking-[0.2em] uppercase font-bold text-slate-500">Filter batch</Label>
+            <Select value={batchFilter} onValueChange={setBatchFilter}>
+              <SelectTrigger className="w-[220px] rounded-sm" data-testid="batch-filter-select">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All batches</SelectItem>
+                {batches.map((b) => (
+                  <SelectItem key={b} value={b}>{b}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <span className="text-xs text-slate-500 font-mono">{filtered.length} of {invites.length}</span>
+          </div>
+        )}
+        {!filtered.length ? (
           <EmptyState title="No invites yet" desc="Generated invite links will appear here." />
         ) : (
           <div className="bg-white border border-slate-200 rounded-sm overflow-hidden">
@@ -528,15 +581,17 @@ function InvitesPanel({ testId, invites, onChange }) {
                 <TableRow>
                   <TableHead>Student</TableHead>
                   <TableHead>Email</TableHead>
+                  <TableHead>Batch</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {invites.map((inv) => (
+                {filtered.map((inv) => (
                   <TableRow key={inv.id}>
                     <TableCell className="font-semibold text-[#0A2540]">{inv.student_name}</TableCell>
                     <TableCell className="font-mono text-xs">{inv.email}</TableCell>
+                    <TableCell className="font-mono text-xs">{inv.batch || <span className="text-slate-400">—</span>}</TableCell>
                     <TableCell>
                       {inv.is_used
                         ? <Badge className="rounded-sm bg-slate-200 text-slate-700 hover:bg-slate-200">Used</Badge>
@@ -663,6 +718,184 @@ function EmptyState({ title, desc }) {
     <div className="mt-6 border border-dashed border-slate-300 bg-white rounded-sm p-16 text-center">
       <div className="font-display font-bold text-[#0A2540] text-xl tracking-tight">{title}</div>
       <p className="text-slate-500 text-sm mt-2">{desc}</p>
+    </div>
+  );
+}
+
+function LiveMonitorPanel({ testId }) {
+  const [data, setData] = useState(null);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [lastUpdate, setLastUpdate] = useState(null);
+
+  useEffect(() => {
+    if (!testId) return;
+    let alive = true;
+    const fetchData = async () => {
+      try {
+        const { data } = await adminApi().get(`/admin/tests/${testId}/live-progress`);
+        if (alive) { setData(data); setLastUpdate(new Date()); }
+      } catch (e) {}
+    };
+    fetchData();
+    if (!autoRefresh) return () => { alive = false; };
+    const iv = setInterval(fetchData, 4000);
+    return () => { alive = false; clearInterval(iv); };
+  }, [testId, autoRefresh]);
+
+  if (!testId) return <EmptyState title="Select a test" desc="Pick an active test above." />;
+  if (!data) return <div className="p-10 text-slate-500">Loading live monitor…</div>;
+
+  const rows = data.rows || [];
+  const active = rows.filter((r) => r.status === "in_progress");
+  const grading = rows.filter((r) => r.status === "grading");
+  const submitted = rows.filter((r) => r.status === "submitted");
+
+  return (
+    <div className="mt-6 space-y-5" data-testid="live-monitor-panel">
+      {/* Toolbar */}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <Badge className="rounded-sm bg-[#E11D48] text-white" data-testid="live-active-badge">
+            <span className="h-2 w-2 rounded-full bg-white recording-pulse mr-1.5 inline-block" />
+            {active.length} Live Now
+          </Badge>
+          <Badge className="rounded-sm bg-[#2563EB] text-white">{grading.length} Grading</Badge>
+          <Badge className="rounded-sm bg-slate-200 text-slate-700 hover:bg-slate-200">{submitted.length} Submitted</Badge>
+        </div>
+        <div className="flex items-center gap-3 text-xs font-mono text-slate-500">
+          {lastUpdate && <span>Updated {lastUpdate.toLocaleTimeString()}</span>}
+          <Button variant="outline" size="sm" onClick={() => setAutoRefresh(!autoRefresh)} className="rounded-sm" data-testid="toggle-autorefresh-btn">
+            {autoRefresh ? "Pause" : "Resume"} Auto-refresh
+          </Button>
+        </div>
+      </div>
+
+      {/* Live active cards */}
+      {active.length > 0 && (
+        <div>
+          <Overline>Currently Taking Test</Overline>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 mt-3">
+            {active.map((r) => (
+              <LiveCard key={r.attempt_id} row={r} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Grading */}
+      {grading.length > 0 && (
+        <div>
+          <Overline>Background Grading</Overline>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 mt-3">
+            {grading.map((r) => (
+              <LiveCard key={r.attempt_id} row={r} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {active.length === 0 && grading.length === 0 && (
+        <EmptyState title="No live activity" desc="When students start taking the test, they will appear here in real-time." />
+      )}
+
+      {/* Recently submitted */}
+      {submitted.length > 0 && (
+        <div>
+          <Overline>Recently Submitted</Overline>
+          <div className="mt-3 bg-white border border-slate-200 rounded-sm overflow-hidden">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Student</TableHead>
+                  <TableHead>Batch</TableHead>
+                  <TableHead className="font-mono">Answered</TableHead>
+                  <TableHead className="font-mono">Flags</TableHead>
+                  <TableHead>Submitted</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {submitted.slice(0, 10).map((r) => (
+                  <TableRow key={r.attempt_id}>
+                    <TableCell className="font-semibold text-[#0A2540]">{r.student_name}</TableCell>
+                    <TableCell className="font-mono text-xs">{r.batch || "—"}</TableCell>
+                    <TableCell className="font-mono">{r.answered_count}/{r.total_questions}</TableCell>
+                    <TableCell className="font-mono">{r.proctoring_flags_count}</TableCell>
+                    <TableCell className="text-xs text-slate-500">
+                      {r.last_activity_at ? new Date(r.last_activity_at).toLocaleTimeString() : "—"}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LiveCard({ row }) {
+  const progress = row.total_questions
+    ? Math.round(((row.answered_count || 0) / row.total_questions) * 100)
+    : 0;
+  const isStalled = row.seconds_since_activity > 30;
+  const fmtTime = (s) => {
+    const m = Math.floor(s / 60);
+    const sec = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  };
+  const statusTone =
+    row.status === "in_progress" ? "border-[#E11D48]" :
+    row.status === "grading" ? "border-[#2563EB]" :
+    "border-slate-200";
+  return (
+    <div className={`bg-white border-2 rounded-sm p-4 ${statusTone}`} data-testid={`live-card-${row.attempt_id}`}>
+      <div className="flex items-start justify-between">
+        <div>
+          <div className="font-bold text-[#0A2540]">{row.student_name}</div>
+          <div className="text-xs font-mono text-slate-500 mt-0.5">{row.email}</div>
+          {row.batch && <Badge variant="outline" className="rounded-sm font-mono text-[10px] mt-1.5">{row.batch}</Badge>}
+        </div>
+        {row.status === "in_progress" && (
+          <div className="flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-red-500 recording-pulse" />
+            <span className="text-[10px] tracking-[0.2em] font-bold text-red-600 font-mono">LIVE</span>
+          </div>
+        )}
+        {row.status === "grading" && (
+          <Badge className="rounded-sm bg-[#2563EB] text-white text-[10px]">GRADING</Badge>
+        )}
+      </div>
+
+      <div className="mt-4 space-y-2">
+        <div className="flex justify-between text-xs font-mono">
+          <span className="text-slate-500">Progress</span>
+          <span className="font-bold">{row.answered_count}/{row.total_questions}</span>
+        </div>
+        <Progress value={progress} className="h-1.5 rounded-sm" />
+      </div>
+
+      <div className="mt-4 grid grid-cols-3 gap-2 text-xs font-mono">
+        <div>
+          <div className="text-slate-500 text-[10px] tracking-wide uppercase">Elapsed</div>
+          <div className="font-bold text-[#0A2540]">{fmtTime(row.elapsed_seconds)}</div>
+        </div>
+        <div>
+          <div className="text-slate-500 text-[10px] tracking-wide uppercase">Idle</div>
+          <div className={`font-bold ${isStalled ? "text-red-600" : "text-[#0A2540]"}`}>{fmtTime(row.seconds_since_activity)}</div>
+        </div>
+        <div>
+          <div className="text-slate-500 text-[10px] tracking-wide uppercase">Flags</div>
+          <div className={`font-bold ${row.proctoring_flags_count > 3 ? "text-red-600" : "text-[#0A2540]"}`}>{row.proctoring_flags_count}</div>
+        </div>
+      </div>
+
+      <div className="mt-3 flex items-center gap-2 text-[10px] tracking-[0.2em] uppercase font-bold">
+        {row.id_verified
+          ? <span className="text-green-600"><CheckCircle2 size={10} className="inline" /> ID Verified</span>
+          : <span className="text-amber-600">ID Pending</span>}
+        {isStalled && <span className="text-red-600">· Stalled</span>}
+      </div>
     </div>
   );
 }

@@ -128,6 +128,7 @@ class QuestionIn(BaseModel):
 class InviteIn(BaseModel):
     email: EmailStr
     student_name: str
+    batch: Optional[str] = None
 
 
 class HumanGradeIn(BaseModel):
@@ -338,6 +339,7 @@ async def create_invite(test_id: str, body: InviteIn, admin=Depends(require_admi
         "jwt": jwt_token,
         "email": body.email.lower(),
         "student_name": body.student_name,
+        "batch": (body.batch or "").strip() or None,
         "test_id": test_id,
         "is_used": False,
         "used_at": None,
@@ -373,6 +375,7 @@ async def bulk_upload_invites(test_id: str, file: UploadFile = File(...), admin=
         try:
             email = (row.get("email") or "").strip().lower()
             name = (row.get("student_name") or row.get("name") or "").strip()
+            batch = (row.get("batch") or "").strip() or None
             if not email or not name:
                 errors.append({"row": i, "error": "email and student_name required"})
                 continue
@@ -386,6 +389,7 @@ async def bulk_upload_invites(test_id: str, file: UploadFile = File(...), admin=
                 "jwt": jwt_token,
                 "email": email,
                 "student_name": name,
+                "batch": batch,
                 "test_id": test_id,
                 "is_used": False,
                 "used_at": None,
@@ -403,16 +407,108 @@ async def bulk_upload_invites(test_id: str, file: UploadFile = File(...), admin=
 @api.get("/admin/invites/sample-csv")
 async def sample_invites_csv(admin=Depends(require_admin)):
     content = (
-        "student_name,email\n"
-        "Arjun Sharma,arjun.sharma@college.edu\n"
-        "Priya Nair,priya.nair@college.edu\n"
-        "Rahul Verma,rahul.verma@college.edu\n"
+        "student_name,email,batch\n"
+        "Arjun Sharma,arjun.sharma@college.edu,DNS-2026-A\n"
+        "Priya Nair,priya.nair@college.edu,DNS-2026-A\n"
+        "Rahul Verma,rahul.verma@college.edu,DNS-2026-B\n"
     )
     return Response(
         content=content,
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=himt_students_sample.csv"},
     )
+
+
+@api.get("/admin/tests/{test_id}/invites/export-csv")
+async def export_invites_csv(test_id: str, request_host: Optional[str] = Query(None), admin=Depends(require_admin)):
+    """Export all invites for a test as CSV including the test link."""
+    t = await db.tests.find_one({"id": test_id}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    invites = await db.tokens.find({"test_id": test_id}, {"_id": 0}).sort("created_at", -1).to_list(2000)
+    import csv
+    import io as _io
+    base = (request_host or "").rstrip("/")
+    buf = _io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["student_name", "email", "batch", "status", "test_link", "token", "created_at"])
+    for inv in invites:
+        link = f"{base}/exam/{inv['jwt']}" if base else f"/exam/{inv['jwt']}"
+        w.writerow([
+            inv["student_name"], inv["email"], inv.get("batch") or "",
+            "used" if inv["is_used"] else "active",
+            link, inv["jwt"], inv["created_at"],
+        ])
+    safe_title = "".join(c if c.isalnum() else "_" for c in t.get("title", "test"))[:40]
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=himt_invites_{safe_title}.csv"},
+    )
+
+
+# ---------- Live progress monitoring ----------
+@api.get("/admin/tests/{test_id}/live-progress")
+async def test_live_progress(test_id: str, admin=Depends(require_admin)):
+    """Return current in-progress / recently-submitted attempts for a test, for the live monitor."""
+    from datetime import timedelta as _td
+    attempts = await db.attempts.find(
+        {"test_id": test_id, "status": {"$in": ["in_progress", "grading", "submitted"]}},
+        {"_id": 0},
+    ).sort("started_at", -1).to_list(500)
+
+    now = datetime.now(timezone.utc)
+    rows = []
+    for a in attempts:
+        started = a.get("started_at")
+        last = a.get("last_activity_at") or started
+        answered = await db.answers.count_documents({"attempt_id": a["id"]})
+        try:
+            started_dt = datetime.fromisoformat(started.replace("Z", "+00:00")) if started else None
+            last_dt = datetime.fromisoformat(last.replace("Z", "+00:00")) if last else None
+        except Exception:
+            started_dt = last_dt = None
+        elapsed = int((now - started_dt).total_seconds()) if started_dt else 0
+        seconds_since_activity = int((now - last_dt).total_seconds()) if last_dt else 0
+        rows.append({
+            "attempt_id": a["id"],
+            "student_name": a.get("student_name"),
+            "email": a.get("student_email"),
+            "batch": a.get("batch"),
+            "status": a.get("status"),
+            "current_question_index": a.get("current_question_index", 0),
+            "total_questions": len(a.get("question_ids", [])),
+            "answered_count": answered,
+            "elapsed_seconds": elapsed,
+            "seconds_since_activity": seconds_since_activity,
+            "proctoring_flags_count": len(a.get("proctoring_flags") or []),
+            "id_verified": (a.get("id_ocr") or {}).get("verified", False),
+            "started_at": started,
+            "last_activity_at": last,
+        })
+    return {
+        "test_id": test_id,
+        "active_count": sum(1 for r in rows if r["status"] == "in_progress"),
+        "grading_count": sum(1 for r in rows if r["status"] == "grading"),
+        "submitted_count": sum(1 for r in rows if r["status"] == "submitted"),
+        "rows": rows,
+    }
+
+
+@api.post("/student/attempt/{attempt_id}/heartbeat")
+async def attempt_heartbeat(
+    attempt_id: str,
+    body: dict,
+    student=Depends(require_student),
+):
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+    update = {"last_activity_at": now_iso()}
+    if "current_question_index" in body:
+        update["current_question_index"] = int(body["current_question_index"])
+    await db.attempts.update_one({"id": attempt_id}, {"$set": update})
+    return {"ok": True}
 
 
 # ---------- Student: verify token + start attempt ----------
@@ -463,9 +559,12 @@ async def start_attempt(student=Depends(require_student)):
         "test_id": rec["test_id"],
         "student_email": rec["email"],
         "student_name": rec["student_name"],
+        "batch": rec.get("batch"),
         "question_ids": [q["id"] for q in selected],
         "status": "in_progress",
         "started_at": now_iso(),
+        "last_activity_at": now_iso(),
+        "current_question_index": 0,
         "submitted_at": None,
         "id_card_path": None,
         "env_scan_paths": [],

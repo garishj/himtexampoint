@@ -1,0 +1,38 @@
+{
+  "summary": "HIMT backend iteration_4 full retest. All 45 pytest tests GREEN in 16.74s against the public preview URL. The iteration_3 critical regression (7 grading tests frozen by sync-blocking LlmChat) is fully resolved — try/finally in _grade_attempt_task + asyncio.to_thread wrapper keeps the event loop responsive. /submit returns in <1s, concurrent submits work, status transitions in_progress -> grading -> submitted as expected. All iteration_4 endpoints are implemented and validated: batch field on invite, bulk invites with batch column, sample-csv includes batch, export-csv with request_host-prefixed test links, live-progress with elapsed/answered/flags counts, heartbeat with current_question_index + ownership check.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/student/attempt/{id}/heartbeat", "issue": "Body is typed as raw `dict` (no Pydantic model). Works today but a BadRequest payload like {'current_question_index': 'abc'} would raise ValueError via int(). Wrap in a HeartbeatIn pydantic model with Optional[int] for robustness."},
+      {"endpoint": "GET /api/admin/tests/{id}/live-progress", "issue": "Time diff uses datetime.fromisoformat(s.replace('Z','+00:00')) — now_iso() already emits +00:00 so it works, but if a record ever has a trailing 'Z' it'll fall through to elapsed=0 silently. Consider using dateutil.parser.isoparse."},
+      {"endpoint": "GET /api/admin/tests/{id}/invites/export-csv", "issue": "request_host is taken from a query param; trusting arbitrary host input is fine here (admin-auth gated), but you may want to derive it from the Request object by default."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "(Optional) Replace raw dict body on heartbeat with a Pydantic model HeartbeatIn(BaseModel): current_question_index: Optional[int] = None.",
+    "(Optional) Move backend_test.py out of /app/backend/tests to avoid uvicorn --reload cycles when tests change (still an open infra nit — did not cause failures this run).",
+    "(Optional code quality) Extract JSON-extract regex helper shared by OCR + grading; split server.py (~1040 LOC) into routers/."
+  ],
+  "critical_code_review_comments": [
+    "Attempt start copies batch from token record correctly (server.py L562). Good.",
+    "_grade_attempt_task now has try/finally around the finalize step — attempt.status will always transition out of 'grading'. Verified by TestConcurrency which submits 3 in parallel and all reach 'submitted'.",
+    "Live-progress aggregates in-progress + grading + submitted in a single query and counts answered per attempt via a separate count — fine for small scale; for >1000 concurrent attempts consider a $lookup aggregation.",
+    "Heartbeat does ownership via token_id == attempt.token_id — correctly rejects cross-student access with 404.",
+    "CORS middleware still added after app.include_router(api); style nit, works."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (added TestIteration4 class: 9 new tests for batch invite, bulk-with-batch, sample-csv batch column, export-csv, export auth, live-progress+heartbeat, live-progress auth, heartbeat auth, heartbeat ownership)"
+  ],
+  "success_rate": {"backend": "100% (45/45)", "frontend": "not tested (backend-only request)"},
+  "test_credentials": "admin@himt.edu / himt12345 (seeded, verified working)",
+  "seed_data_creation": "1 TEST_RVR_* test + ~10 TEST_* invites + ~5 attempts created per run; left in DB for follow-up (admin dashboard can purge).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Full 45-test suite is green. If you're adding more features, the pattern is stable: pytest fixtures create a test + 2 questions + 1 invite session-scoped; individual test classes extend from there using pytest.shared_* globals. For iteration_5 consider adding tests for real webm transcription (whisper), ID card OCR verification path, and file download auth. Backend URL is picked up from REACT_APP_BACKEND_URL env var.",
+  "rca of the issue": "Previous iteration_2 regression (7 grading tests frozen) was caused by FastAPI BackgroundTask calling sync LlmChat HTTP client on the event loop. Iteration_3/4 fixes: (1) _grade_answer called via asyncio.to_thread(_grade_sync, ans) which itself runs asyncio.run in a fresh loop on a worker thread, decoupling from the main loop; (2) asyncio.wait_for(..., timeout=45) bounds each grade call; (3) try/finally around the finalize db.attempts.update_one ensures status always leaves 'grading' even if a per-answer task raises. Confirmed by TestConcurrency test which fires 3 parallel /submit threads, asserts GET /api/ completes in <5s while grading runs, and polls all attempts to 'submitted'."
+}

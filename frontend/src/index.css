@@ -2,10 +2,8 @@
 @tailwind components;
 @tailwind utilities;
 
-/* --- Fonts --- */
-@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap");
-/* Cabinet Grotesk via Fontshare */
-@import url("https://api.fontshare.com/v2/css?f[]=cabinet-grotesk@400,500,700,800,900&display=swap");
+/* Fonts — professional editorial feel */
+@import url("https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700;9..144,800;9..144,900&family=Inter:wght@300;400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap");
 
 :root {
     /* HIMT Maritime Palette */
@@ -26,7 +24,7 @@
 body {
     margin: 0;
     font-family:
-        "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+        "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
     background: var(--himt-bg);
     color: var(--himt-text);
     -webkit-font-smoothing: antialiased;
@@ -34,7 +32,9 @@ body {
 }
 
 .font-display {
-    font-family: "Cabinet Grotesk", "IBM Plex Sans", sans-serif;
+    font-family: "Fraunces", "Playfair Display", Georgia, serif;
+    font-optical-sizing: auto;
+    letter-spacing: -0.02em;
 }
 .font-mono {
     font-family: "IBM Plex Mono", ui-monospace, monospace;
