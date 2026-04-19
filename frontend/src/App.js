@@ -10,6 +10,7 @@ import StudentGate from "./pages/StudentGate";
 import EnvironmentCheck from "./pages/EnvironmentCheck";
 import LiveTest from "./pages/LiveTest";
 import TestComplete from "./pages/TestComplete";
+import MobileEnvScan from "./pages/MobileEnvScan";
 
 const RequireAdmin = ({ children }) => {
   const t = localStorage.getItem("himt_admin_token");
@@ -31,6 +32,7 @@ function App() {
           <Route path="/exam/:token/env" element={<EnvironmentCheck />} />
           <Route path="/exam/:token/live" element={<LiveTest />} />
           <Route path="/exam/:token/complete" element={<TestComplete />} />
+          <Route path="/env-scan/:handoffToken" element={<MobileEnvScan />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>

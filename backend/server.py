@@ -20,6 +20,7 @@ from emergentintegrations.llm.openai import OpenAISpeechToText
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
 
 from storage import put_object, get_object, init_storage
+from student_instructions import STUDENT_INSTRUCTIONS_HTML
 
 
 ROOT_DIR = Path(__file__).parent
@@ -241,6 +242,7 @@ async def on_startup():
     await db.questions.create_index("id", unique=True)
     await db.attempts.create_index("id", unique=True)
     await db.question_banks.create_index("id", unique=True)
+    await db.env_scan_handoffs.create_index("id", unique=True)
 
     # De-duplicate any existing duplicate attempts (same token_id) — keep the most
     # complete one (graded > submitted > grading > in_progress, tie-break on latest started).
@@ -901,24 +903,21 @@ async def get_attempt_student(attempt_id: str, student=Depends(require_student))
     if not a:
         raise HTTPException(404, "Not found")
     test = await db.tests.find_one({"id": a["test_id"]}, {"_id": 0})
-    # Enforce ID verification gate if test requires id_ocr proctoring
     pc = (test or {}).get("proctoring_config") or {}
-    if pc.get("id_ocr", True):
-        id_ocr = a.get("id_ocr") or {}
-        if not id_ocr.get("verified"):
-            raise HTTPException(
-                403,
-                f"Identity not verified. Detected name '{id_ocr.get('name') or '—'}' matched only "
-                f"{int((id_ocr.get('match_ratio') or 0) * 100)}% with assigned student "
-                f"'{a.get('student_name')}'. ≥75% match required — please re-upload a valid ID card.",
-            )
-    # Return questions (without key_concepts/ideal_answer)
-    qs = await db.questions.find(
-        {"id": {"$in": a["question_ids"]}}, {"_id": 0, "key_concepts": 0, "ideal_answer": 0}
-    ).to_list(500)
-    # preserve order
-    qs_by_id = {q["id"]: q for q in qs}
-    a["questions"] = [qs_by_id[qid] for qid in a["question_ids"] if qid in qs_by_id]
+    id_ocr = a.get("id_ocr") or {}
+    id_ok = (not pc.get("id_ocr", True)) or bool(id_ocr.get("verified"))
+
+    # Questions are only revealed once ID is verified (if id_ocr proctoring is on).
+    # Meta (test config, proctoring_config) is always returned so the EnvCheck UI can render.
+    if id_ok:
+        qs = await db.questions.find(
+            {"id": {"$in": a["question_ids"]}}, {"_id": 0, "key_concepts": 0, "ideal_answer": 0}
+        ).to_list(500)
+        qs_by_id = {q["id"]: q for q in qs}
+        a["questions"] = [qs_by_id[qid] for qid in a["question_ids"] if qid in qs_by_id]
+    else:
+        a["questions"] = []
+        a["id_verification_required"] = True
     a["test"] = test
     return a
 
@@ -1411,6 +1410,87 @@ async def download_file(
 @api.post("/admin/health")
 async def admin_health(admin=Depends(require_admin)):
     return {"ok": True, "admin": admin["email"]}
+
+
+@api.get("/admin/docs/student-instructions")
+async def student_instructions(admin=Depends(require_admin)):
+    """Downloadable HTML guide admins can share with candidates. Opens in browser;
+    browser's built-in Print → Save as PDF works perfectly for distribution."""
+    html = STUDENT_INSTRUCTIONS_HTML
+    return Response(
+        content=html,
+        media_type="text/html",
+        headers={
+            "Content-Disposition": 'attachment; filename="HIMT-Student-Instructions.html"',
+        },
+    )
+
+
+# ---------- Mobile QR Handoff (360° room sweep via phone) ----------
+@api.post("/student/attempt/{attempt_id}/env-scan-handoff")
+async def create_env_scan_handoff(attempt_id: str, student=Depends(require_student)):
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+    token = str(uuid.uuid4())
+    await db.env_scan_handoffs.insert_one({
+        "id": token,
+        "attempt_id": attempt_id,
+        "created_at": now_iso(),
+        "consumed_at": None,
+        "video_path": None,
+    })
+    return {"handoff_token": token}
+
+
+@api.get("/student/attempt/{attempt_id}/env-scan-status")
+async def env_scan_status(attempt_id: str, student=Depends(require_student)):
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]}, {"_id": 0})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+    return {
+        "received": bool(a.get("env_scan_video_path")),
+        "video_path": a.get("env_scan_video_path"),
+    }
+
+
+@api.get("/public/env-scan/{handoff_token}")
+async def public_get_handoff(handoff_token: str):
+    """Unauthenticated — accessed from the student's phone via QR. Returns minimal context."""
+    h = await db.env_scan_handoffs.find_one({"id": handoff_token}, {"_id": 0})
+    if not h:
+        raise HTTPException(404, "Invalid or expired link")
+    if h.get("consumed_at"):
+        return {"status": "consumed"}
+    a = await db.attempts.find_one({"id": h["attempt_id"]}, {"_id": 0})
+    return {
+        "status": "pending",
+        "student_name": (a or {}).get("student_name"),
+        "record_seconds": 10,
+    }
+
+
+@api.post("/public/env-scan/{handoff_token}/upload")
+async def public_env_scan_upload(handoff_token: str, file: UploadFile = File(...)):
+    """Unauthenticated — the phone uploads the 10-second 360° video here."""
+    h = await db.env_scan_handoffs.find_one({"id": handoff_token})
+    if not h:
+        raise HTTPException(404, "Invalid or expired link")
+    if h.get("consumed_at"):
+        raise HTTPException(400, "Link already used")
+
+    attempt_id = h["attempt_id"]
+    rec = await _save_upload(file, "env_scan_videos", attempt_id)
+
+    await db.env_scan_handoffs.update_one(
+        {"id": handoff_token},
+        {"$set": {"consumed_at": now_iso(), "video_path": rec["storage_path"]}},
+    )
+    await db.attempts.update_one(
+        {"id": attempt_id},
+        {"$set": {"env_scan_video_path": rec["storage_path"], "env_scan_mode": "mobile"}},
+    )
+    return {"ok": True}
 
 
 @api.get("/")

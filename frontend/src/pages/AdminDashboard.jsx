@@ -127,6 +127,21 @@ export default function AdminDashboard() {
     nav("/admin/login");
   };
 
+  const downloadInstructions = async () => {
+    try {
+      const res = await adminApi().get("/admin/docs/student-instructions", { responseType: "blob" });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "HIMT-Student-Instructions.html";
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success("Downloaded. Open in browser → Print → Save as PDF.");
+    } catch (e) {
+      toast.error("Download failed");
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#F8FAFC]">
       {/* Top bar */}
@@ -138,6 +153,15 @@ export default function AdminDashboard() {
           </div>
           <div className="flex items-center gap-4">
             <div className="text-xs font-mono text-slate-600" data-testid="admin-email-display">{admin.email}</div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={downloadInstructions}
+              className="rounded-sm"
+              data-testid="download-instructions-btn"
+            >
+              <Download size={14} className="mr-1" /> Student Guide
+            </Button>
             <Button variant="outline" size="sm" onClick={logout} className="rounded-sm" data-testid="admin-logout-btn">
               <LogOut size={14} className="mr-1" /> Logout
             </Button>

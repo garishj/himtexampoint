@@ -19,6 +19,11 @@ export default function EnvironmentCheck() {
   const [idUploaded, setIdUploaded] = useState(false);
   const [idOCR, setIdOCR] = useState(null);
   const [envCaptured, setEnvCaptured] = useState({});
+  const [scanMode, setScanMode] = useState("phone"); // "phone" | "webcam"
+  const [handoffToken, setHandoffToken] = useState(null);
+  const [qrUrl, setQrUrl] = useState(null);
+  const [phoneReceived, setPhoneReceived] = useState(false);
+  const pollRef = useRef(null);
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const api = studentApi(token);
@@ -122,7 +127,33 @@ export default function EnvironmentCheck() {
     }
   };
 
-  const allEnvDone = !requireEnvScan || DIRECTIONS.every((d) => envCaptured[d]);
+  const allEnvDone = !requireEnvScan || (scanMode === "phone" ? phoneReceived : DIRECTIONS.every((d) => envCaptured[d]));
+
+  const generateQrHandoff = async () => {
+    if (!attempt) return;
+    try {
+      const { data } = await api.post(`/student/attempt/${attempt.id}/env-scan-handoff`);
+      setHandoffToken(data.handoff_token);
+      const url = `${window.location.origin}/env-scan/${data.handoff_token}`;
+      setQrUrl(url);
+      // Start polling for status
+      if (pollRef.current) clearInterval(pollRef.current);
+      pollRef.current = setInterval(async () => {
+        try {
+          const { data: st } = await api.get(`/student/attempt/${attempt.id}/env-scan-status`);
+          if (st.received) {
+            setPhoneReceived(true);
+            clearInterval(pollRef.current);
+            toast.success("360° room scan received from phone.");
+          }
+        } catch (e) {}
+      }, 2500);
+    } catch (e) {
+      toast.error("Could not generate QR code");
+    }
+  };
+
+  useEffect(() => () => { if (pollRef.current) clearInterval(pollRef.current); }, []);
   const idOk = !requireId || idUploaded;
   const canProceed = camOk && idOk && allEnvDone;
 
@@ -267,22 +298,81 @@ export default function EnvironmentCheck() {
               testid="step-360"
               disabled={!camOk}
             >
-            <p className="text-sm text-slate-600">Capture four directions so we can verify your surroundings.</p>
-            <div className="grid grid-cols-2 gap-2 mt-4">
-              {DIRECTIONS.map((d) => (
-                <Button
-                  key={d}
-                  variant={envCaptured[d] ? "default" : "outline"}
-                  onClick={() => captureEnv(d)}
-                  disabled={!camOk}
-                  className={`rounded-sm ${envCaptured[d] ? "bg-green-600 text-white hover:bg-green-700" : "border-slate-300"}`}
-                  data-testid={`scan-${d.toLowerCase()}-btn`}
-                >
-                  {envCaptured[d] ? <CheckCircle2 size={14} className="mr-1" /> : null}
-                  {d}
-                </Button>
-              ))}
+            <div className="flex gap-2 text-xs font-mono mb-4">
+              <button
+                className={`flex-1 py-2 rounded-sm border ${scanMode === "phone" ? "bg-[#0A2540] text-white border-[#0A2540]" : "bg-white border-slate-300"}`}
+                onClick={() => setScanMode("phone")}
+                data-testid="scan-mode-phone"
+              >Phone (QR) — recommended</button>
+              <button
+                className={`flex-1 py-2 rounded-sm border ${scanMode === "webcam" ? "bg-[#0A2540] text-white border-[#0A2540]" : "bg-white border-slate-300"}`}
+                onClick={() => setScanMode("webcam")}
+                data-testid="scan-mode-webcam"
+              >Webcam (4 angles)</button>
             </div>
+
+            {scanMode === "phone" ? (
+              <div className="text-sm text-slate-700">
+                {!qrUrl ? (
+                  <>
+                    <p>Scan a QR code with your phone, record a 10-second 360° room sweep, and the video will auto-upload here.</p>
+                    <Button
+                      onClick={generateQrHandoff}
+                      disabled={!camOk || !attempt}
+                      className="mt-4 bg-[#2563EB] text-white rounded-sm w-full"
+                      data-testid="generate-qr-btn"
+                    >
+                      <Rotate3D size={14} className="mr-1" /> Generate QR code
+                    </Button>
+                  </>
+                ) : phoneReceived ? (
+                  <div className="bg-emerald-50 border border-emerald-300 rounded-sm p-4 text-center">
+                    <CheckCircle2 size={32} className="mx-auto text-emerald-600" />
+                    <div className="font-bold text-emerald-700 mt-2">360° room scan received ✓</div>
+                    <div className="text-xs font-mono text-slate-500 mt-1">You can proceed to the live test.</div>
+                  </div>
+                ) : (
+                  <div className="bg-slate-50 border border-slate-200 rounded-sm p-4 text-center">
+                    <img
+                      alt="Scan with phone"
+                      src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=10&data=${encodeURIComponent(qrUrl)}`}
+                      className="mx-auto rounded-sm bg-white p-2 border border-slate-200"
+                      data-testid="qr-image"
+                    />
+                    <div className="text-xs font-mono text-slate-500 mt-3 break-all px-2">{qrUrl}</div>
+                    <div className="mt-3 text-sm text-slate-700">
+                      <span className="recording-pulse inline-block w-2 h-2 rounded-full bg-amber-500 mr-2"></span>
+                      Waiting for phone upload…
+                    </div>
+                    <ol className="text-left text-xs font-mono text-slate-600 mt-4 pl-5 list-decimal space-y-1">
+                      <li>Open your phone's camera and scan this QR.</li>
+                      <li>Tap the link → Allow camera → Start 360° Scan.</li>
+                      <li>Slowly rotate your body 360° over 10 seconds.</li>
+                      <li>This page will update automatically.</li>
+                    </ol>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <p className="text-sm text-slate-600">Physically rotate the laptop (or use a mirror) so the webcam points in each direction, then click the matching button.</p>
+                <div className="grid grid-cols-2 gap-2 mt-4">
+                  {DIRECTIONS.map((d) => (
+                    <Button
+                      key={d}
+                      variant={envCaptured[d] ? "default" : "outline"}
+                      onClick={() => captureEnv(d)}
+                      disabled={!camOk}
+                      className={`rounded-sm ${envCaptured[d] ? "bg-green-600 text-white hover:bg-green-700" : "border-slate-300"}`}
+                      data-testid={`scan-${d.toLowerCase()}-btn`}
+                    >
+                      {envCaptured[d] ? <CheckCircle2 size={14} className="mr-1" /> : null}
+                      {d}
+                    </Button>
+                  ))}
+                </div>
+              </>
+            )}
           </Step>
           )}
         </div>

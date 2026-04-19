@@ -51,14 +51,20 @@ export default function LiveTest() {
       try {
         // We need attempt id. attempt start was called in EnvCheck but let's verify again.
         const { data: info } = await api.post("/student/verify", { token });
+        let data;
         if (!info.attempt_id) {
           const { data: started } = await api.post("/student/attempt/start");
-          const { data } = await api.get(`/student/attempt/${started.id}`);
-          setAttempt(data); setTest(data.test); setQuestions(data.questions);
+          ({ data } = await api.get(`/student/attempt/${started.id}`));
         } else {
-          const { data } = await api.get(`/student/attempt/${info.attempt_id}`);
-          setAttempt(data); setTest(data.test); setQuestions(data.questions);
+          ({ data } = await api.get(`/student/attempt/${info.attempt_id}`));
         }
+        // Guard: if ID isn't verified, don't reveal the test — bounce back to Pre-flight.
+        if (data.id_verification_required) {
+          toast.error("Identity not verified yet. Please complete the ID check first.", { duration: 6000 });
+          window.location.href = `/exam/${token}/env`;
+          return;
+        }
+        setAttempt(data); setTest(data.test); setQuestions(data.questions);
         setPhase("ready");
       } catch (e) {
         toast.error("Failed to load test");
