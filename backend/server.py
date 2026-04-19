@@ -21,6 +21,7 @@ from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
 
 from storage import put_object, get_object, init_storage
 from student_instructions import STUDENT_INSTRUCTIONS_HTML
+from admin_manual import ADMIN_MANUAL_HTML
 
 
 ROOT_DIR = Path(__file__).parent
@@ -1480,6 +1481,19 @@ async def student_instructions(admin=Depends(require_admin)):
         media_type="text/html",
         headers={
             "Content-Disposition": 'attachment; filename="HIMT-Student-Instructions.html"',
+        },
+    )
+
+
+@api.get("/admin/docs/admin-manual")
+async def admin_manual(admin=Depends(require_admin)):
+    """Downloadable HTML manual covering every admin + evaluator screen. Same
+    Print → Save as PDF workflow as the student guide."""
+    return Response(
+        content=ADMIN_MANUAL_HTML,
+        media_type="text/html",
+        headers={
+            "Content-Disposition": 'attachment; filename="HIMT-Admin-Manual.html"',
         },
     )
 

@@ -142,6 +142,21 @@ export default function AdminDashboard() {
     }
   };
 
+  const downloadAdminManual = async () => {
+    try {
+      const res = await adminApi().get("/admin/docs/admin-manual", { responseType: "blob" });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "HIMT-Admin-Manual.html";
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success("Admin manual downloaded. Open in browser → Print → Save as PDF.");
+    } catch (e) {
+      toast.error("Download failed");
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#F8FAFC]">
       {/* Top bar */}
@@ -161,6 +176,15 @@ export default function AdminDashboard() {
               data-testid="download-instructions-btn"
             >
               <Download size={14} className="mr-1" /> Student Guide
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={downloadAdminManual}
+              className="rounded-sm"
+              data-testid="download-admin-manual-btn"
+            >
+              <Download size={14} className="mr-1" /> Admin Manual
             </Button>
             <Button variant="outline" size="sm" onClick={logout} className="rounded-sm" data-testid="admin-logout-btn">
               <LogOut size={14} className="mr-1" /> Logout
