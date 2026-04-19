@@ -29,6 +29,7 @@ const emptyTest = {
   answer_duration_seconds: 30,
   total_duration_minutes: 30,
   proctoring_enabled: true,
+  batches: [],
 };
 
 const emptyQuestion = { text: "", key_concepts: [], ideal_answer: "", max_score: 10 };
@@ -225,6 +226,17 @@ function TestDialog({ test, onSaved }) {
             <Label>Description</Label>
             <Textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="rounded-sm" />
           </div>
+          <div>
+            <Label>Assigned batches (comma-separated, leave empty for all)</Label>
+            <Input
+              value={Array.isArray(form.batches) ? form.batches.join(", ") : (form.batches || "")}
+              onChange={(e) => setForm({ ...form, batches: e.target.value.split(",").map(s => s.trim()).filter(Boolean) })}
+              className="rounded-sm font-mono"
+              placeholder="DNS-2026-A, DNS-2026-B"
+              data-testid="test-batches-input"
+            />
+            <p className="text-xs text-slate-500 mt-1">Only invites with these batches can use this test.</p>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label>Questions to show</Label>
@@ -281,6 +293,13 @@ function TestsTable({ tests, onChange, activeId, onSelect }) {
               <TableCell>
                 <div className="font-bold text-[#0A2540]">{t.title}</div>
                 <div className="text-xs text-slate-500">{t.description || "—"}</div>
+                {t.batches?.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {t.batches.map((b) => (
+                      <Badge key={b} variant="outline" className="rounded-sm font-mono text-[10px]">{b}</Badge>
+                    ))}
+                  </div>
+                )}
               </TableCell>
               <TableCell className="font-mono">{t.question_count_actual}/{t.question_count}</TableCell>
               <TableCell className="font-mono">{t.ttr_seconds}s</TableCell>
@@ -444,6 +463,17 @@ function InvitesPanel({ testId, invites, onChange }) {
   const [batch, setBatch] = useState("");
   const [batchFilter, setBatchFilter] = useState("all");
   const [loading, setLoading] = useState(false);
+  const [assignedBatches, setAssignedBatches] = useState([]);
+
+  useEffect(() => {
+    if (!testId) return;
+    (async () => {
+      try {
+        const { data } = await adminApi().get(`/admin/tests/${testId}`);
+        setAssignedBatches(data.batches || []);
+      } catch (e) {}
+    })();
+  }, [testId]);
 
   const create = async () => {
     if (!email || !name) return toast.error("Name and email required");
@@ -516,8 +546,21 @@ function InvitesPanel({ testId, invites, onChange }) {
               <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="rounded-sm" data-testid="invite-email-input" />
             </div>
             <div>
-              <Label>Batch (optional)</Label>
-              <Input value={batch} onChange={(e) => setBatch(e.target.value)} className="rounded-sm font-mono" placeholder="DNS-2026-A" data-testid="invite-batch-input" />
+              <Label>Batch {assignedBatches.length > 0 ? "(required)" : "(optional)"}</Label>
+              {assignedBatches.length > 0 ? (
+                <Select value={batch} onValueChange={setBatch}>
+                  <SelectTrigger className="rounded-sm font-mono" data-testid="invite-batch-select">
+                    <SelectValue placeholder="Pick a batch" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {assignedBatches.map((b) => (
+                      <SelectItem key={b} value={b}>{b}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Input value={batch} onChange={(e) => setBatch(e.target.value)} className="rounded-sm font-mono" placeholder="DNS-2026-A" data-testid="invite-batch-input" />
+              )}
             </div>
             <Button onClick={create} disabled={loading} className="w-full bg-[#0A2540] text-white rounded-sm" data-testid="invite-create-btn">
               <LinkIcon size={14} className="mr-1" /> {loading ? "Generating..." : "Generate Link"}

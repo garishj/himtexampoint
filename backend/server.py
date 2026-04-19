@@ -116,6 +116,7 @@ class TestIn(BaseModel):
     answer_duration_seconds: int = 30  # max answer duration
     total_duration_minutes: int = 30
     proctoring_enabled: bool = True
+    batches: List[str] = []  # assigned batch names (e.g., ["DNS-2026-A"])
 
 
 class QuestionIn(BaseModel):
@@ -329,6 +330,13 @@ async def create_invite(test_id: str, body: InviteIn, admin=Depends(require_admi
     t = await db.tests.find_one({"id": test_id})
     if not t:
         raise HTTPException(404, "Test not found")
+    batch_val = (body.batch or "").strip() or None
+    assigned = t.get("batches") or []
+    if batch_val and assigned and batch_val not in assigned:
+        raise HTTPException(
+            400,
+            f"Batch '{batch_val}' is not assigned to this test. Allowed: {', '.join(assigned) or 'none'}",
+        )
     token_id = str(uuid.uuid4())
     jwt_token = make_token(
         {"sub": token_id, "role": "student", "email": body.email.lower(), "test_id": test_id, "name": body.student_name},
@@ -339,7 +347,7 @@ async def create_invite(test_id: str, body: InviteIn, admin=Depends(require_admi
         "jwt": jwt_token,
         "email": body.email.lower(),
         "student_name": body.student_name,
-        "batch": (body.batch or "").strip() or None,
+        "batch": batch_val,
         "test_id": test_id,
         "is_used": False,
         "used_at": None,
@@ -370,6 +378,7 @@ async def bulk_upload_invites(test_id: str, file: UploadFile = File(...), admin=
     except UnicodeDecodeError:
         text = data.decode("latin-1")
     reader = csv.DictReader(_io.StringIO(text))
+    assigned = t.get("batches") or []
     created, errors = [], []
     for i, row in enumerate(reader, start=2):
         try:
@@ -378,6 +387,9 @@ async def bulk_upload_invites(test_id: str, file: UploadFile = File(...), admin=
             batch = (row.get("batch") or "").strip() or None
             if not email or not name:
                 errors.append({"row": i, "error": "email and student_name required"})
+                continue
+            if batch and assigned and batch not in assigned:
+                errors.append({"row": i, "error": f"batch '{batch}' not assigned to this test"})
                 continue
             token_id = str(uuid.uuid4())
             jwt_token = make_token(

@@ -42,9 +42,9 @@ export default function LandingPage() {
         <div className="absolute inset-0 grid-pattern opacity-60" aria-hidden="true" />
         <div className="relative max-w-7xl mx-auto px-6 lg:px-10 py-20 lg:py-28 grid lg:grid-cols-12 gap-12 items-center">
           <div className="lg:col-span-7">
-            <h1 className="font-display font-semibold tracking-tight text-[#0A2540] text-5xl sm:text-6xl lg:text-7xl leading-[1.02] italic">
+            <h1 className="font-display font-bold tracking-tight text-[#0A2540] text-5xl sm:text-6xl lg:text-7xl leading-[1.05]">
               Oral assessment,<br />
-              <span className="text-[#2563EB] not-italic font-bold">re-imagined for maritime.</span>
+              <span className="text-[#2563EB]">Re-imagined for Maritime.</span>
             </h1>
             <p className="mt-6 text-slate-600 text-lg max-w-2xl leading-relaxed">
               A secure, AI-proctored voice-response examination platform. Candidates speak their answers —
