@@ -25,6 +25,14 @@ export default function StudentGate() {
   }, [token]);
 
   const begin = () => {
+    if (info?.schedule && !info.schedule.is_open) {
+      if (info.schedule.not_yet) {
+        toast.error("This test is not open yet. Please check the scheduled start time.");
+      } else if (info.schedule.expired) {
+        toast.error("This test has closed.");
+      }
+      return;
+    }
     if (info.attempt_status === "in_progress") {
       nav(`/exam/${token}/live`);
     } else if (info.attempt_status === "submitted" || info.attempt_status === "graded") {
@@ -88,13 +96,22 @@ export default function StudentGate() {
           <div className="flex items-center gap-4">
             <Anchor size={26} />
             <div>
-              <div className="font-display font-black text-xl tracking-tight">Ready?</div>
-              <div className="text-sm text-white/70">Next: Pre-test environment & identity check.</div>
+              <div className="font-display font-black text-xl tracking-tight">
+                {info.schedule?.not_yet ? "Not yet open" : info.schedule?.expired ? "Test closed" : "Ready?"}
+              </div>
+              <div className="text-sm text-white/70">
+                {info.schedule?.not_yet
+                  ? `Opens ${info.test.scheduled_start ? new Date(info.test.scheduled_start).toLocaleString() : "soon"}`
+                  : info.schedule?.expired
+                  ? `Closed ${info.test.scheduled_end ? new Date(info.test.scheduled_end).toLocaleString() : ""}`
+                  : "Next: Pre-test environment & identity check."}
+              </div>
             </div>
           </div>
           <Button
             onClick={begin}
-            className="bg-white text-[#0A2540] hover:bg-white/90 rounded-sm px-8 py-6 text-base font-bold"
+            disabled={info.schedule && !info.schedule.is_open}
+            className="bg-white text-[#0A2540] hover:bg-white/90 rounded-sm px-8 py-6 text-base font-bold disabled:opacity-50"
             data-testid="begin-exam-btn"
           >
             <ShieldCheck size={18} className="mr-2" /> Begin Environment Check

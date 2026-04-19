@@ -112,11 +112,24 @@ class TestIn(BaseModel):
     title: str
     description: str = ""
     question_count: int = 5
-    ttr_seconds: int = 5  # time-to-response (voice must start within)
-    answer_duration_seconds: int = 30  # max answer duration
+    ttr_seconds: int = 5
+    answer_duration_seconds: int = 30
     total_duration_minutes: int = 30
     proctoring_enabled: bool = True
-    batches: List[str] = []  # assigned batch names (e.g., ["DNS-2026-A"])
+    batches: List[str] = []
+    scheduled_start: Optional[str] = None  # ISO 8601 datetime (UTC)
+    scheduled_end: Optional[str] = None
+    proctoring_config: dict = Field(default_factory=lambda: {
+        "id_ocr": True,
+        "env_scan_360": True,
+        "webcam_recording": True,
+        "screen_recording": True,
+        "tab_switch_detection": True,
+        "fullscreen_lockdown": True,
+        "gaze_detection": True,
+        "virtual_camera_detection": True,
+        "audio_fingerprinting": True,
+    })
 
 
 class QuestionIn(BaseModel):
@@ -364,6 +377,33 @@ async def list_invites(test_id: str, admin=Depends(require_admin)):
     return await db.tokens.find({"test_id": test_id}, {"_id": 0}).sort("created_at", -1).to_list(500)
 
 
+@api.post("/admin/invites/bulk-delete")
+async def bulk_delete_invites(body: dict, admin=Depends(require_admin)):
+    """Delete multiple invites (and any in-progress attempts). Body: {ids: [token_id, ...]}"""
+    ids = body.get("ids") or []
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(400, "ids list required")
+    res = await db.tokens.delete_many({"id": {"$in": ids}})
+    # Also remove not-yet-submitted attempts tied to these tokens
+    await db.attempts.delete_many({
+        "token_id": {"$in": ids},
+        "status": {"$in": ["in_progress", "grading"]},
+    })
+    return {"deleted": res.deleted_count}
+
+
+@api.delete("/admin/invites/{invite_id}")
+async def delete_invite(invite_id: str, admin=Depends(require_admin)):
+    res = await db.tokens.delete_one({"id": invite_id})
+    await db.attempts.delete_many({
+        "token_id": invite_id,
+        "status": {"$in": ["in_progress", "grading"]},
+    })
+    if res.deleted_count == 0:
+        raise HTTPException(404, "Invite not found")
+    return {"ok": True}
+
+
 @api.post("/admin/tests/{test_id}/invites/bulk")
 async def bulk_upload_invites(test_id: str, file: UploadFile = File(...), admin=Depends(require_admin)):
     """CSV bulk import for student invites. Headers: student_name, email"""
@@ -536,16 +576,38 @@ async def student_verify(body: dict):
     test = await db.tests.find_one({"id": rec["test_id"]}, {"_id": 0})
     if not test:
         raise HTTPException(404, "Test not found")
-    # Check if attempt exists
     attempt = await db.attempts.find_one({"token_id": p["sub"]}, {"_id": 0})
+
+    # Compute schedule window info
+    now = datetime.now(timezone.utc)
+    schedule_info = {"is_open": True, "not_yet": False, "expired": False, "opens_in_seconds": 0, "closes_in_seconds": 0}
+    try:
+        if test.get("scheduled_start"):
+            start = datetime.fromisoformat(test["scheduled_start"].replace("Z", "+00:00"))
+            if now < start:
+                schedule_info["is_open"] = False
+                schedule_info["not_yet"] = True
+                schedule_info["opens_in_seconds"] = int((start - now).total_seconds())
+        if test.get("scheduled_end"):
+            end = datetime.fromisoformat(test["scheduled_end"].replace("Z", "+00:00"))
+            if now > end:
+                schedule_info["is_open"] = False
+                schedule_info["expired"] = True
+            else:
+                schedule_info["closes_in_seconds"] = int((end - now).total_seconds())
+    except Exception as e:
+        logger.error(f"Schedule parse error: {e}")
+
     return {
         "token": token,
         "email": rec["email"],
         "student_name": rec["student_name"],
+        "batch": rec.get("batch"),
         "test": test,
         "is_used": rec["is_used"],
         "attempt_status": attempt["status"] if attempt else None,
         "attempt_id": attempt["id"] if attempt else None,
+        "schedule": schedule_info,
     }
 
 
@@ -554,13 +616,33 @@ async def start_attempt(student=Depends(require_student)):
     rec = await db.tokens.find_one({"id": student["sub"]})
     if not rec:
         raise HTTPException(404, "Invalid invite")
+    test = await db.tests.find_one({"id": rec["test_id"]}, {"_id": 0})
+    if not test:
+        raise HTTPException(404, "Test not found")
+
+    # Schedule gate
+    now = datetime.now(timezone.utc)
+    if test.get("scheduled_start"):
+        try:
+            start = datetime.fromisoformat(test["scheduled_start"].replace("Z", "+00:00"))
+            if now < start:
+                raise HTTPException(403, f"Test opens at {test['scheduled_start']}")
+        except ValueError:
+            pass
+    if test.get("scheduled_end"):
+        try:
+            end = datetime.fromisoformat(test["scheduled_end"].replace("Z", "+00:00"))
+            if now > end:
+                raise HTTPException(403, f"Test closed at {test['scheduled_end']}")
+        except ValueError:
+            pass
+
     if rec["is_used"]:
         existing = await db.attempts.find_one({"token_id": student["sub"]}, {"_id": 0})
         if existing:
             return existing
         raise HTTPException(403, "Token already used")
 
-    test = await db.tests.find_one({"id": rec["test_id"]}, {"_id": 0})
     questions = await db.questions.find({"test_id": rec["test_id"]}, {"_id": 0}).to_list(500)
     qlimit = min(test["question_count"], len(questions))
     selected = questions[:qlimit]

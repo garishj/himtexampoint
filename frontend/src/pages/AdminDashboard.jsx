@@ -13,6 +13,7 @@ import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from ".
 import { Badge } from "../components/ui/badge";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../components/ui/table";
 import { Progress } from "../components/ui/progress";
+import { Checkbox } from "../components/ui/checkbox";
 import { Logo, Overline, StatCard } from "../components/himt/Primitives";
 import { toast } from "sonner";
 import {
@@ -30,6 +31,44 @@ const emptyTest = {
   total_duration_minutes: 30,
   proctoring_enabled: true,
   batches: [],
+  scheduled_start: "",
+  scheduled_end: "",
+  proctoring_config: {
+    id_ocr: true,
+    env_scan_360: true,
+    webcam_recording: true,
+    screen_recording: true,
+    tab_switch_detection: true,
+    fullscreen_lockdown: true,
+    gaze_detection: true,
+    virtual_camera_detection: true,
+    audio_fingerprinting: true,
+  },
+};
+
+const PROCTORING_LABELS = {
+  id_ocr: "ID Card OCR Verification",
+  env_scan_360: "360° Environment Scan",
+  webcam_recording: "Webcam Recording",
+  screen_recording: "Screen Recording",
+  tab_switch_detection: "Tab-switch Detection",
+  fullscreen_lockdown: "Fullscreen Lockdown",
+  gaze_detection: "Gaze / Focus Detection",
+  virtual_camera_detection: "Virtual Camera Detection",
+  audio_fingerprinting: "Audio Fingerprinting",
+};
+
+const toDatetimeLocal = (iso) => {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  } catch { return ""; }
+};
+const fromDatetimeLocal = (local) => {
+  if (!local) return null;
+  try { return new Date(local).toISOString(); } catch { return null; }
 };
 
 const emptyQuestion = { text: "", key_concepts: [], ideal_answer: "", max_score: 10 };
@@ -191,13 +230,30 @@ function TestDialog({ test, onSaved }) {
   const [form, setForm] = useState(test || emptyTest);
   const isEdit = !!test;
 
-  useEffect(() => { setForm(test || emptyTest); }, [test]);
+  useEffect(() => {
+    if (test) {
+      setForm({
+        ...emptyTest,
+        ...test,
+        scheduled_start: toDatetimeLocal(test.scheduled_start),
+        scheduled_end: toDatetimeLocal(test.scheduled_end),
+        proctoring_config: { ...emptyTest.proctoring_config, ...(test.proctoring_config || {}) },
+      });
+    } else {
+      setForm(emptyTest);
+    }
+  }, [test]);
 
   const save = async () => {
     try {
       const api = adminApi();
-      if (isEdit) await api.patch(`/admin/tests/${test.id}`, form);
-      else await api.post("/admin/tests", form);
+      const payload = {
+        ...form,
+        scheduled_start: fromDatetimeLocal(form.scheduled_start),
+        scheduled_end: fromDatetimeLocal(form.scheduled_end),
+      };
+      if (isEdit) await api.patch(`/admin/tests/${test.id}`, payload);
+      else await api.post("/admin/tests", payload);
       toast.success(isEdit ? "Test updated" : "Test created");
       setOpen(false);
       onSaved && onSaved();
@@ -206,6 +262,11 @@ function TestDialog({ test, onSaved }) {
     }
   };
 
+  const togglePC = (k) => setForm({
+    ...form,
+    proctoring_config: { ...form.proctoring_config, [k]: !form.proctoring_config[k] },
+  });
+
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -213,7 +274,7 @@ function TestDialog({ test, onSaved }) {
           {isEdit ? <Pencil size={14} className="mr-1" /> : <Plus size={14} className="mr-1" />} {isEdit ? "Edit" : "New Test"}
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-lg rounded-sm">
+      <DialogContent className="sm:max-w-2xl rounded-sm max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="font-display tracking-tight">{isEdit ? "Edit Test" : "New Test Configuration"}</DialogTitle>
         </DialogHeader>
@@ -237,6 +298,35 @@ function TestDialog({ test, onSaved }) {
             />
             <p className="text-xs text-slate-500 mt-1">Only invites with these batches can use this test.</p>
           </div>
+
+          {/* Schedule */}
+          <div className="border border-slate-200 rounded-sm p-4 bg-slate-50">
+            <Overline>Schedule Window</Overline>
+            <div className="grid grid-cols-2 gap-3 mt-3">
+              <div>
+                <Label>Opens at</Label>
+                <Input
+                  type="datetime-local"
+                  value={form.scheduled_start || ""}
+                  onChange={(e) => setForm({ ...form, scheduled_start: e.target.value })}
+                  className="rounded-sm font-mono"
+                  data-testid="test-schedule-start-input"
+                />
+              </div>
+              <div>
+                <Label>Closes at</Label>
+                <Input
+                  type="datetime-local"
+                  value={form.scheduled_end || ""}
+                  onChange={(e) => setForm({ ...form, scheduled_end: e.target.value })}
+                  className="rounded-sm font-mono"
+                  data-testid="test-schedule-end-input"
+                />
+              </div>
+            </div>
+            <p className="text-xs text-slate-500 mt-2">Leave empty for open-ended access.</p>
+          </div>
+
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label>Questions to show</Label>
@@ -253,6 +343,24 @@ function TestDialog({ test, onSaved }) {
             <div>
               <Label>Total duration (min)</Label>
               <Input type="number" min={1} value={form.total_duration_minutes} onChange={(e) => setForm({ ...form, total_duration_minutes: Number(e.target.value) })} className="rounded-sm font-mono" />
+            </div>
+          </div>
+
+          {/* Proctoring toggles */}
+          <div className="border border-slate-200 rounded-sm p-4">
+            <Overline>Proctoring Elements</Overline>
+            <p className="text-xs text-slate-500 mt-1">Toggle which proctoring features to enable for this test.</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-4">
+              {Object.keys(PROCTORING_LABELS).map((k) => (
+                <label key={k} className="flex items-center gap-2 cursor-pointer select-none p-2 rounded-sm hover:bg-slate-50">
+                  <Checkbox
+                    checked={!!form.proctoring_config?.[k]}
+                    onCheckedChange={() => togglePC(k)}
+                    data-testid={`proctoring-${k}-checkbox`}
+                  />
+                  <span className="text-sm">{PROCTORING_LABELS[k]}</span>
+                </label>
+              ))}
             </div>
           </div>
         </div>
@@ -298,6 +406,13 @@ function TestsTable({ tests, onChange, activeId, onSelect }) {
                     {t.batches.map((b) => (
                       <Badge key={b} variant="outline" className="rounded-sm font-mono text-[10px]">{b}</Badge>
                     ))}
+                  </div>
+                )}
+                {(t.scheduled_start || t.scheduled_end) && (
+                  <div className="text-[10px] tracking-wide font-mono text-slate-500 mt-1.5">
+                    {t.scheduled_start ? new Date(t.scheduled_start).toLocaleString() : "any time"}
+                    <span className="mx-1">→</span>
+                    {t.scheduled_end ? new Date(t.scheduled_end).toLocaleString() : "open-ended"}
                   </div>
                 )}
               </TableCell>
@@ -464,6 +579,7 @@ function InvitesPanel({ testId, invites, onChange }) {
   const [batchFilter, setBatchFilter] = useState("all");
   const [loading, setLoading] = useState(false);
   const [assignedBatches, setAssignedBatches] = useState([]);
+  const [selected, setSelected] = useState(new Set());
 
   useEffect(() => {
     if (!testId) return;
@@ -473,6 +589,7 @@ function InvitesPanel({ testId, invites, onChange }) {
         setAssignedBatches(data.batches || []);
       } catch (e) {}
     })();
+    setSelected(new Set());
   }, [testId]);
 
   const create = async () => {
@@ -619,9 +736,43 @@ function InvitesPanel({ testId, invites, onChange }) {
           <EmptyState title="No invites yet" desc="Generated invite links will appear here." />
         ) : (
           <div className="bg-white border border-slate-200 rounded-sm overflow-hidden">
+            {selected.size > 0 && (
+              <div className="flex items-center justify-between px-4 py-3 bg-[#0A2540] text-white">
+                <div className="text-sm font-bold">{selected.size} selected</div>
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())} className="text-white hover:bg-white/10 rounded-sm" data-testid="clear-selection-btn">Clear</Button>
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      if (!window.confirm(`Delete ${selected.size} invite(s)? This cannot be undone.`)) return;
+                      try {
+                        const { data } = await adminApi().post("/admin/invites/bulk-delete", { ids: Array.from(selected) });
+                        toast.success(`${data.deleted} invite(s) deleted`);
+                        setSelected(new Set());
+                        onChange();
+                      } catch (e) { toast.error("Delete failed"); }
+                    }}
+                    className="bg-red-600 text-white hover:bg-red-700 rounded-sm"
+                    data-testid="bulk-delete-invites-btn"
+                  >
+                    <Trash2 size={14} className="mr-1" /> Delete selected
+                  </Button>
+                </div>
+              </div>
+            )}
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-10">
+                    <Checkbox
+                      checked={filtered.length > 0 && filtered.every((i) => selected.has(i.id))}
+                      onCheckedChange={(v) => {
+                        if (v) setSelected(new Set(filtered.map((i) => i.id)));
+                        else setSelected(new Set());
+                      }}
+                      data-testid="select-all-invites-checkbox"
+                    />
+                  </TableHead>
                   <TableHead>Student</TableHead>
                   <TableHead>Email</TableHead>
                   <TableHead>Batch</TableHead>
@@ -631,7 +782,18 @@ function InvitesPanel({ testId, invites, onChange }) {
               </TableHeader>
               <TableBody>
                 {filtered.map((inv) => (
-                  <TableRow key={inv.id}>
+                  <TableRow key={inv.id} className={selected.has(inv.id) ? "bg-slate-50" : ""}>
+                    <TableCell>
+                      <Checkbox
+                        checked={selected.has(inv.id)}
+                        onCheckedChange={(v) => {
+                          const s = new Set(selected);
+                          if (v) s.add(inv.id); else s.delete(inv.id);
+                          setSelected(s);
+                        }}
+                        data-testid={`select-invite-${inv.id}`}
+                      />
+                    </TableCell>
                     <TableCell className="font-semibold text-[#0A2540]">{inv.student_name}</TableCell>
                     <TableCell className="font-mono text-xs">{inv.email}</TableCell>
                     <TableCell className="font-mono text-xs">{inv.batch || <span className="text-slate-400">—</span>}</TableCell>
@@ -641,9 +803,27 @@ function InvitesPanel({ testId, invites, onChange }) {
                         : <Badge className="rounded-sm bg-green-600 text-white">Active</Badge>}
                     </TableCell>
                     <TableCell>
-                      <Button size="sm" variant="outline" className="rounded-sm" onClick={() => copy(inv.jwt)} data-testid={`copy-invite-${inv.id}`}>
-                        <Copy size={14} className="mr-1" /> Copy Link
-                      </Button>
+                      <div className="flex items-center gap-1">
+                        <Button size="sm" variant="outline" className="rounded-sm" onClick={() => copy(inv.jwt)} data-testid={`copy-invite-${inv.id}`}>
+                          <Copy size={14} className="mr-1" /> Copy Link
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="rounded-sm text-red-600 border-red-200"
+                          onClick={async () => {
+                            if (!window.confirm(`Delete invite for ${inv.student_name}?`)) return;
+                            try {
+                              await adminApi().delete(`/admin/invites/${inv.id}`);
+                              toast.success("Invite deleted");
+                              onChange();
+                            } catch (e) { toast.error("Delete failed"); }
+                          }}
+                          data-testid={`delete-invite-${inv.id}`}
+                        >
+                          <Trash2 size={14} />
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}
