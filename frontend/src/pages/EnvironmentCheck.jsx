@@ -71,8 +71,19 @@ export default function EnvironmentCheck() {
       const fd = new FormData();
       fd.append("file", file);
       const { data } = await api.post(`/student/attempt/${attempt.id}/id-card`, fd);
-      setIdUploaded(true); setIdOCR(data.ocr);
-      toast.success("ID card uploaded" + (data.ocr?.verified ? " & verified." : "."), { id: "ocr" });
+      setIdOCR(data.ocr);
+      if (data.ocr?.verified) {
+        setIdUploaded(true);
+        toast.success(`Identity verified (${Math.round((data.ocr.match_ratio || 0) * 100)}% match).`, { id: "ocr" });
+      } else {
+        setIdUploaded(false);
+        const pct = Math.round((data.ocr?.match_ratio || 0) * 100);
+        const detected = data.ocr?.name || "(name not detected)";
+        toast.error(
+          `ID name "${detected}" matched only ${pct}% with "${data.ocr?.expected_name || "assigned student"}". Need ≥75% — please re-upload a clearer photo of the correct student's ID.`,
+          { id: "ocr", duration: 8000 },
+        );
+      }
     } catch (e) {
       toast.error("ID upload failed", { id: "ocr" });
     }
@@ -154,20 +165,30 @@ export default function EnvironmentCheck() {
               disabled={!camOk}
             >
             <div className="bg-slate-50 border border-dashed border-slate-300 rounded-sm p-6 text-center">
-              {idUploaded && idOCR ? (
+              {idOCR ? (
                 <div className="text-sm">
-                  <div className={`font-bold ${idOCR.verified ? "text-green-700" : "text-amber-700"}`}>
-                    {idOCR.verified ? "Identity verified ✓" : "Uploaded — manual review"}
+                  <div className={`font-bold ${idOCR.verified ? "text-green-700" : "text-red-700"}`}>
+                    {idOCR.verified ? "Identity verified ✓" : "Identity NOT verified ✕"}
                   </div>
-                  <div className="text-slate-600 mt-2 font-mono text-xs">
-                    Name: {idOCR.name || "—"}<br />
-                    ID #: {idOCR.id_number || "—"}
+                  <div className="text-slate-600 mt-2 font-mono text-xs" data-testid="id-ocr-details">
+                    Detected name: {idOCR.name || "—"}<br />
+                    ID #: {idOCR.id_number || "—"}<br />
+                    Expected: {idOCR.expected_name || "—"}<br />
+                    Match: <span className={idOCR.verified ? "text-green-700 font-bold" : "text-red-700 font-bold"}>
+                      {Math.round((idOCR.match_ratio || 0) * 100)}%
+                    </span> (need ≥ 75%)
                   </div>
+                  {!idOCR.verified && (
+                    <div className="mt-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-sm p-2">
+                      The name on your ID does not match the assigned student ({idOCR.expected_name}). Please hold the correct ID clearly in front of the camera and re-upload. The test cannot start until this matches.
+                    </div>
+                  )}
                 </div>
               ) : (
                 <>
                   <Upload size={32} className="mx-auto text-slate-400" />
-                  <p className="text-sm text-slate-600 mt-2">Click to upload a clear photo of your ID.</p>
+                  <p className="text-sm text-slate-600 mt-2">Hold your college/ID card clearly in front of the camera and upload a photo.</p>
+                  <p className="text-[10px] text-slate-500 mt-1 font-mono">The name on the ID must match your assigned name (≥ 75%).</p>
                 </>
               )}
               <label className="block mt-3">
@@ -178,7 +199,7 @@ export default function EnvironmentCheck() {
                   data-testid="id-upload-input"
                 />
                 <span className="inline-block cursor-pointer px-4 py-2 bg-[#2563EB] text-white rounded-sm text-sm font-bold">
-                  {idUploaded ? "Re-upload" : "Choose Image"}
+                  {idOCR ? "Re-upload ID" : "Choose Image"}
                 </span>
               </label>
             </div>

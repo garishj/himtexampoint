@@ -242,6 +242,27 @@ async def on_startup():
     await db.attempts.create_index("id", unique=True)
     await db.question_banks.create_index("id", unique=True)
 
+    # De-duplicate any existing duplicate attempts (same token_id) — keep the most
+    # complete one (graded > submitted > grading > in_progress, tie-break on latest started).
+    rank_order = {"graded": 4, "submitted": 3, "grading": 2, "in_progress": 1}
+    pipeline = [{"$group": {"_id": "$token_id", "ids": {"$push": "$id"}, "count": {"$sum": 1}}}, {"$match": {"count": {"$gt": 1}}}]
+    async for group in db.attempts.aggregate(pipeline):
+        docs = await db.attempts.find({"id": {"$in": group["ids"]}}, {"_id": 0}).to_list(100)
+        docs.sort(key=lambda d: (rank_order.get(d.get("status"), 0), d.get("started_at") or ""), reverse=True)
+        keep = docs[0]["id"]
+        drop = [d["id"] for d in docs[1:]]
+        if drop:
+            await db.attempts.delete_many({"id": {"$in": drop}})
+            # cascade delete related answers
+            await db.answers.delete_many({"attempt_id": {"$in": drop}})
+            logger.info(f"Deduped attempts for token {group['_id']}: kept {keep}, removed {len(drop)}")
+
+    # Now enforce uniqueness at the DB level — prevents future races
+    try:
+        await db.attempts.create_index("token_id", unique=True)
+    except Exception as e:
+        logger.warning(f"attempts.token_id unique index not created: {e}")
+
     # One-shot migration: questions without bank_id → create a default bank per test
     # Forces legacy tests to use the bank-based question selection model.
     legacy = await db.questions.count_documents({"bank_id": {"$in": [None, ""]}})
@@ -794,7 +815,13 @@ async def start_attempt(student=Depends(require_student)):
     if not test:
         raise HTTPException(404, "Test not found")
 
-    # Schedule gate
+    # Idempotency: ALWAYS prefer an existing attempt for this token.
+    # Prevents duplicate attempts from refresh / double-mount / race.
+    existing = await db.attempts.find_one({"token_id": student["sub"]}, {"_id": 0})
+    if existing:
+        return existing
+
+    # Schedule gate (only if no existing attempt yet)
     now = datetime.now(timezone.utc)
     if test.get("scheduled_start"):
         try:
@@ -812,9 +839,7 @@ async def start_attempt(student=Depends(require_student)):
             pass
 
     if rec["is_used"]:
-        existing = await db.attempts.find_one({"token_id": student["sub"]}, {"_id": 0})
-        if existing:
-            return existing
+        # token used but no attempt found (corrupt state) — refuse
         raise HTTPException(403, "Token already used")
 
     questions = await _resolve_questions_for_test(test)
@@ -846,7 +871,14 @@ async def start_attempt(student=Depends(require_student)):
         "final_score": None,
         "max_possible_score": sum(q.get("max_score", 10) for q in selected),
     }
-    await db.attempts.insert_one(attempt)
+    try:
+        await db.attempts.insert_one(attempt)
+    except Exception:
+        # Race: another request inserted the same token_id attempt — return it
+        existing = await db.attempts.find_one({"token_id": student["sub"]}, {"_id": 0})
+        if existing:
+            return existing
+        raise
     await db.tokens.update_one({"id": student["sub"]}, {"$set": {"is_used": True, "used_at": now_iso()}})
     attempt.pop("_id", None)
     return attempt
@@ -868,6 +900,18 @@ async def get_attempt_student(attempt_id: str, student=Depends(require_student))
     a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]}, {"_id": 0})
     if not a:
         raise HTTPException(404, "Not found")
+    test = await db.tests.find_one({"id": a["test_id"]}, {"_id": 0})
+    # Enforce ID verification gate if test requires id_ocr proctoring
+    pc = (test or {}).get("proctoring_config") or {}
+    if pc.get("id_ocr", True):
+        id_ocr = a.get("id_ocr") or {}
+        if not id_ocr.get("verified"):
+            raise HTTPException(
+                403,
+                f"Identity not verified. Detected name '{id_ocr.get('name') or '—'}' matched only "
+                f"{int((id_ocr.get('match_ratio') or 0) * 100)}% with assigned student "
+                f"'{a.get('student_name')}'. ≥75% match required — please re-upload a valid ID card.",
+            )
     # Return questions (without key_concepts/ideal_answer)
     qs = await db.questions.find(
         {"id": {"$in": a["question_ids"]}}, {"_id": 0, "key_concepts": 0, "ideal_answer": 0}
@@ -875,7 +919,6 @@ async def get_attempt_student(attempt_id: str, student=Depends(require_student))
     # preserve order
     qs_by_id = {q["id"]: q for q in qs}
     a["questions"] = [qs_by_id[qid] for qid in a["question_ids"] if qid in qs_by_id]
-    test = await db.tests.find_one({"id": a["test_id"]}, {"_id": 0})
     a["test"] = test
     return a
 
@@ -910,7 +953,7 @@ async def upload_id_card(attempt_id: str, file: UploadFile = File(...), student=
     rec = await _save_upload(file, "id-cards", attempt_id)
 
     # Run OCR via GPT-4o Vision
-    ocr_result = {"name": None, "id_number": None, "raw": None, "verified": False}
+    ocr_result = {"name": None, "id_number": None, "raw": None, "verified": False, "match_ratio": 0.0, "required_ratio": 0.75}
     try:
         data, _ = get_object(rec["storage_path"])
         import base64
@@ -937,17 +980,28 @@ async def upload_id_card(attempt_id: str, file: UploadFile = File(...), student=
         ocr_result["raw"] = out
         import json
         import re
+        import difflib
         m = re.search(r"\{.*\}", out, re.DOTALL)
         if m:
             parsed = json.loads(m.group(0))
             ocr_result["name"] = parsed.get("name")
             ocr_result["id_number"] = parsed.get("id_number")
-            # Simple verification: name contains student name token
-            if ocr_result["name"] and a["student_name"]:
-                ocr_result["verified"] = any(
-                    tok.lower() in ocr_result["name"].lower()
-                    for tok in a["student_name"].split() if len(tok) > 2
-                )
+            # Fuzzy 75%+ match between OCR'd name and the student_name on the invite.
+            if ocr_result["name"] and a.get("student_name"):
+                def _norm(s: str) -> str:
+                    return re.sub(r"[^a-z ]", "", (s or "").lower()).strip()
+                ocr_norm = _norm(ocr_result["name"])
+                exp_norm = _norm(a["student_name"])
+                # Full-string ratio
+                full_ratio = difflib.SequenceMatcher(None, ocr_norm, exp_norm).ratio()
+                # Also consider token-order-insensitive match (helps when name order differs)
+                ocr_sorted = " ".join(sorted(ocr_norm.split()))
+                exp_sorted = " ".join(sorted(exp_norm.split()))
+                sorted_ratio = difflib.SequenceMatcher(None, ocr_sorted, exp_sorted).ratio()
+                ratio = round(max(full_ratio, sorted_ratio), 3)
+                ocr_result["match_ratio"] = ratio
+                ocr_result["verified"] = ratio >= 0.75
+                ocr_result["expected_name"] = a["student_name"]
     except Exception as e:
         logger.error(f"OCR failed: {e}")
         ocr_result["error"] = str(e)
