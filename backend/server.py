@@ -439,7 +439,12 @@ async def upload_id_card(attempt_id: str, file: UploadFile = File(...), student=
             ),
             file_contents=[ImageContent(image_base64=b64)],
         )
-        out = await chat.send_message(msg)
+        import asyncio as _asyncio
+
+        def _ocr_sync():
+            return _asyncio.run(_asyncio.wait_for(chat.send_message(msg), timeout=45))
+
+        out = await _asyncio.to_thread(_ocr_sync)
         ocr_result["raw"] = out
         import json
         import re
@@ -502,22 +507,31 @@ async def submit_answer(
     transcription = ""
     if file and not skipped_bool:
         audio_rec = await _save_upload(file, "answers", attempt_id)
-        # Transcribe
-        try:
-            stt = OpenAISpeechToText(api_key=EMERGENT_KEY)
-            data, ct = get_object(audio_rec["storage_path"])
-            # whisper accepts webm, mp3, etc.
-            buf = io.BytesIO(data)
-            ext = audio_rec["original_filename"].rsplit(".", 1)[-1] if audio_rec["original_filename"] and "." in audio_rec["original_filename"] else "webm"
-            buf.name = f"answer.{ext}"
-            resp = await stt.transcribe(
-                file=buf, model="whisper-1", response_format="text",
-                prompt="Maritime DNS sponsorship oral exam. Indian English accent. Technical terms."
-            )
-            transcription = resp if isinstance(resp, str) else getattr(resp, "text", str(resp))
-        except Exception as e:
-            logger.error(f"Transcription failed: {e}")
-            transcription = f"[transcription error: {e}]"
+        # Transcribe in a worker thread to avoid blocking the event loop
+        import asyncio as _asyncio
+
+        def _transcribe_sync(storage_path: str, original_name: str):
+            try:
+                data, _ct = get_object(storage_path)
+                buf = io.BytesIO(data)
+                ext = original_name.rsplit(".", 1)[-1] if original_name and "." in original_name else "webm"
+                buf.name = f"answer.{ext}"
+                stt = OpenAISpeechToText(api_key=EMERGENT_KEY)
+                resp = _asyncio.run(_asyncio.wait_for(
+                    stt.transcribe(
+                        file=buf, model="whisper-1", response_format="text",
+                        prompt="Maritime DNS sponsorship oral exam. Indian English accent. Technical terms.",
+                    ),
+                    timeout=45,
+                ))
+                return resp if isinstance(resp, str) else getattr(resp, "text", str(resp))
+            except Exception as e:
+                logger.error(f"Transcription failed: {e}")
+                return f"[transcription error: {e}]"
+
+        transcription = await _asyncio.to_thread(
+            _transcribe_sync, audio_rec["storage_path"], audio_rec.get("original_filename") or "answer.webm"
+        )
 
     ans_doc = {
         "id": str(uuid.uuid4()),
@@ -590,16 +604,28 @@ async def submit_attempt(
 
 
 async def _grade_attempt_task(attempt_id: str):
-    """Background: grade all answers in parallel, then update attempt."""
+    """Background: grade all answers in parallel via thread-pool, then update attempt."""
     import asyncio as _asyncio
     try:
         answers = await db.answers.find({"attempt_id": attempt_id}, {"_id": 0}).to_list(500)
 
+        def _grade_sync(ans):
+            """Runs _grade_answer in a fresh event loop on a worker thread — prevents the
+            main event loop from being blocked by any sync HTTP retries inside the LLM client."""
+            try:
+                return _asyncio.run(_asyncio.wait_for(_grade_answer(ans), timeout=45))
+            except Exception as e:
+                logger.error(f"Grade sync wrapper failed: {e}")
+                return (0.0, f"[grade error: {e}]")
+
         async def _grade_one(ans):
             if ans["skipped"] or not ans["transcription"]:
                 return ans["id"], 0.0, "No answer provided or skipped."
-            score, fb = await _grade_answer(ans)
-            return ans["id"], score, fb
+            try:
+                score, fb = await _asyncio.to_thread(_grade_sync, ans)
+                return ans["id"], score, fb
+            except Exception as e:
+                return ans["id"], 0.0, f"[grade error: {e}]"
 
         results = await _asyncio.gather(*[_grade_one(a) for a in answers], return_exceptions=True)
         ai_total = 0.0
