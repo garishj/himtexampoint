@@ -15,6 +15,7 @@ import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from ".
 import { Progress } from "../components/ui/progress";
 import { Checkbox } from "../components/ui/checkbox";
 import { Logo, Overline, StatCard } from "../components/himt/Primitives";
+import { fmtIST, fmtISTTime, toISTDatetimeLocal, fromISTDatetimeLocal } from "../lib/time";
 import { toast } from "sonner";
 import {
   LogOut, Plus, ClipboardList, UsersRound, FileCheck2, Trophy,
@@ -58,18 +59,8 @@ const PROCTORING_LABELS = {
   audio_fingerprinting: "Audio Fingerprinting",
 };
 
-const toDatetimeLocal = (iso) => {
-  if (!iso) return "";
-  try {
-    const d = new Date(iso);
-    const pad = (n) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  } catch { return ""; }
-};
-const fromDatetimeLocal = (local) => {
-  if (!local) return null;
-  try { return new Date(local).toISOString(); } catch { return null; }
-};
+const toDatetimeLocal = (iso) => toISTDatetimeLocal(iso);
+const fromDatetimeLocal = (local) => fromISTDatetimeLocal(local);
 
 const emptyQuestion = { text: "", key_concepts: [], ideal_answer: "", max_score: 10 };
 
@@ -304,7 +295,7 @@ function TestDialog({ test, onSaved }) {
             <Overline>Schedule Window</Overline>
             <div className="grid grid-cols-2 gap-3 mt-3">
               <div>
-                <Label>Opens at</Label>
+                <Label>Opens at (IST)</Label>
                 <Input
                   type="datetime-local"
                   value={form.scheduled_start || ""}
@@ -314,7 +305,7 @@ function TestDialog({ test, onSaved }) {
                 />
               </div>
               <div>
-                <Label>Closes at</Label>
+                <Label>Closes at (IST)</Label>
                 <Input
                   type="datetime-local"
                   value={form.scheduled_end || ""}
@@ -324,7 +315,7 @@ function TestDialog({ test, onSaved }) {
                 />
               </div>
             </div>
-            <p className="text-xs text-slate-500 mt-2">Leave empty for open-ended access.</p>
+            <p className="text-xs text-slate-500 mt-2">All times in Indian Standard Time (IST, UTC+5:30). Leave empty for open-ended access.</p>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -410,9 +401,9 @@ function TestsTable({ tests, onChange, activeId, onSelect }) {
                 )}
                 {(t.scheduled_start || t.scheduled_end) && (
                   <div className="text-[10px] tracking-wide font-mono text-slate-500 mt-1.5">
-                    {t.scheduled_start ? new Date(t.scheduled_start).toLocaleString() : "any time"}
+                    {t.scheduled_start ? fmtIST(t.scheduled_start) : "any time"}
                     <span className="mx-1">→</span>
-                    {t.scheduled_end ? new Date(t.scheduled_end).toLocaleString() : "open-ended"}
+                    {t.scheduled_end ? fmtIST(t.scheduled_end) : "open-ended"}
                   </div>
                 )}
               </TableCell>
@@ -873,7 +864,7 @@ function AttemptsPanel({ attempts, onOpen }) {
                   {a.proctoring_flags?.length || 0}
                 </span>
               </TableCell>
-              <TableCell className="text-xs text-slate-500">{a.submitted_at ? new Date(a.submitted_at).toLocaleString() : "—"}</TableCell>
+              <TableCell className="text-xs text-slate-500">{a.submitted_at ? fmtIST(a.submitted_at) : "—"}</TableCell>
               <TableCell className="text-right">
                 <Button size="sm" className="bg-[#0A2540] text-white rounded-sm" onClick={() => onOpen(a)} data-testid={`grade-attempt-${a.id}`}>
                   <Bot size={14} className="mr-1" /> Grade
@@ -986,7 +977,7 @@ function LiveMonitorPanel({ testId }) {
           <Badge className="rounded-sm bg-slate-200 text-slate-700 hover:bg-slate-200">{submitted.length} Submitted</Badge>
         </div>
         <div className="flex items-center gap-3 text-xs font-mono text-slate-500">
-          {lastUpdate && <span>Updated {lastUpdate.toLocaleTimeString()}</span>}
+          {lastUpdate && <span>Updated {fmtISTTime(lastUpdate.toISOString())} IST</span>}
           <Button variant="outline" size="sm" onClick={() => setAutoRefresh(!autoRefresh)} className="rounded-sm" data-testid="toggle-autorefresh-btn">
             {autoRefresh ? "Pause" : "Resume"} Auto-refresh
           </Button>
@@ -1044,7 +1035,7 @@ function LiveMonitorPanel({ testId }) {
                     <TableCell className="font-mono">{r.answered_count}/{r.total_questions}</TableCell>
                     <TableCell className="font-mono">{r.proctoring_flags_count}</TableCell>
                     <TableCell className="text-xs text-slate-500">
-                      {r.last_activity_at ? new Date(r.last_activity_at).toLocaleTimeString() : "—"}
+                      {r.last_activity_at ? fmtISTTime(r.last_activity_at) : "—"}
                     </TableCell>
                   </TableRow>
                 ))}

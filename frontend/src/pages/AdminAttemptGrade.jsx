@@ -6,6 +6,7 @@ import { Input } from "../components/ui/input";
 import { Textarea } from "../components/ui/textarea";
 import { Badge } from "../components/ui/badge";
 import { Logo, Overline, RecordingDot } from "../components/himt/Primitives";
+import { fmtIST, fmtISTTime } from "../lib/time";
 import { toast } from "sonner";
 import { ArrowLeft, Bot, UserCheck, Save, RefreshCw, Video, Monitor } from "lucide-react";
 
@@ -185,7 +186,7 @@ export default function AdminAttemptGrade() {
                   />
                 </div>
                 <div className="mt-4 p-3 bg-slate-50 border border-slate-200 rounded-sm text-xs text-slate-600">
-                  <div className="font-mono">Duration: {Math.round(ans.duration_seconds || 0)}s · Recorded: {new Date(ans.recorded_at).toLocaleTimeString()}</div>
+                  <div className="font-mono">Duration: {Math.round(ans.duration_seconds || 0)}s · Recorded: {fmtISTTime(ans.recorded_at)} IST</div>
                 </div>
               </div>
             </div>

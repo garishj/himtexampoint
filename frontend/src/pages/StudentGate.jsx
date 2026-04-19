@@ -3,6 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { Logo, Overline } from "../components/himt/Primitives";
+import { fmtIST } from "../lib/time";
 import { toast } from "sonner";
 import { ShieldCheck, Anchor, AlertTriangle } from "lucide-react";
 
@@ -101,9 +102,9 @@ export default function StudentGate() {
               </div>
               <div className="text-sm text-white/70">
                 {info.schedule?.not_yet
-                  ? `Opens ${info.test.scheduled_start ? new Date(info.test.scheduled_start).toLocaleString() : "soon"}`
+                  ? `Opens ${info.test.scheduled_start ? fmtIST(info.test.scheduled_start) : "soon"}`
                   : info.schedule?.expired
-                  ? `Closed ${info.test.scheduled_end ? new Date(info.test.scheduled_end).toLocaleString() : ""}`
+                  ? `Closed ${info.test.scheduled_end ? fmtIST(info.test.scheduled_end) : ""}`
                   : "Next: Pre-test environment & identity check."}
               </div>
             </div>
