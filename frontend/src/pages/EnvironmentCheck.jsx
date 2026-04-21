@@ -273,7 +273,7 @@ export default function EnvironmentCheck() {
       <header className="border-b border-slate-200">
         <div className="max-w-[1400px] mx-auto px-6 lg:px-10 h-16 flex items-center justify-between">
           <Logo />
-          <Overline>Pre-flight checks</Overline>
+          <Overline>Pre-test checks</Overline>
         </div>
       </header>
 

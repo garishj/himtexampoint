@@ -56,6 +56,24 @@ async def on_startup():
     await db.question_banks.create_index("id", unique=True)
     await db.env_scan_handoffs.create_index("id", unique=True)
 
+    # Hot-path indexes for 200+ concurrent students. Every one of these is
+    # queried 100s of times per minute during a live exam — without them
+    # MongoDB does full collection scans and falls over around ~30 students.
+    await db.answers.create_index("id", unique=True)              # admin grading lookups
+    await db.answers.create_index("attempt_id")                    # grading + admin attempt view (MOST hit)
+    await db.attempts.create_index("test_id")                      # admin list + ranksheet + live-progress
+    await db.attempts.create_index([("test_id", 1), ("status", 1)])  # live monitor filter
+    await db.attempts.create_index("started_at")                   # sort-by-newest in admin list
+    await db.tokens.create_index("test_id")                        # list invites per test
+    await db.tokens.create_index("id")                             # delete_invite, bulk-delete
+    await db.questions.create_index("test_id")                     # legacy + admin question list
+    await db.questions.create_index("bank_id")                     # bank-scoped question queries
+    await db.env_scan_handoffs.create_index("attempt_id")          # phone upload → attempt lookup
+    await db.files.create_index("storage_path")                    # /api/files/{path} auth
+    await db.files.create_index("id")                              # file metadata fetch
+    await db.files.create_index("attempt_id")                      # per-attempt file cleanup
+    logger.info("Hot-path indexes verified.")
+
     # De-duplicate existing duplicate attempts (same token_id) — keep the most
     # complete one (graded > submitted > grading > in_progress).
     rank_order = {"graded": 4, "submitted": 3, "grading": 2, "in_progress": 1}
