@@ -1,0 +1,43 @@
+{
+  "summary": "HIMT backend post-refactor regression — 95/96 pytest tests GREEN (98.96%). All route URLs identical to pre-refactor state; admin CRUD, student flow, grading pipeline, WebSocket live-progress, public env-scan handoff, admin/student doc endpoints, idempotent attempt-start, files auth, and bulk-delete cascade all behave identically to iteration_3. Only 1 failure (test_get_attempt_has_env_scan_fields) is the SAME pre-existing assertion main agent flagged — attempt document never initializes 'env_scan_video_path' field at creation time, so the 'in attempt' assertion fails. Not a refactor regression. Refactor from 1662-line server.py into core.py/models.py/grading.py/routers/* is semantically identical.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/student/attempt/start", "issue": "Attempt document does not initialize 'env_scan_video_path' key with None. Only populated when public env-scan upload happens. Breaks test_iteration5_bugfixes.TestAdminAttemptEnvScan.test_get_attempt_has_env_scan_fields. One-line fix: add 'env_scan_video_path': None to attempt dict defaults in routers/student_routes.py ~L149. PRE-EXISTING — not caused by refactor."},
+      {"endpoint": "PATCH /api/admin/tests/{id}", "issue": "Full-document PUT semantics (uses TestIn + $set: body.model_dump()). A partial PATCH without proctoring_config will clobber it back to the default_factory (id_ocr=True). Test fixture had to send the full proctoring_config on revert. Consider true PATCH semantics with exclude_unset."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/backend/tests/test_iteration5_bugfixes.py",
+    "/app/backend/tests/test_question_banks.py",
+    "/app/backend/tests/test_refactor_regression.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "(Optional, low-risk) Add 'env_scan_video_path': None to the attempt defaults dict in routers/student_routes.py L149 to unblock test_get_attempt_has_env_scan_fields — one line.",
+    "(Optional) Consider true-PATCH for /api/admin/tests/{id} using exclude_unset to avoid clobbering proctoring_config defaults on partial updates.",
+    "(Carryover from iter_3, still applicable) Wrap /heartbeat body in Pydantic HeartbeatIn(current_question_index: Optional[int])."
+  ],
+  "critical_code_review_comments": [
+    "Refactor cleanly splits 1662-line server.py into: server.py (thin 133 LOC), core.py, models.py, grading.py, routers/admin_routes.py, routers/student_routes.py, routers/public_routes.py, routers/websockets.py. No duplicated code, no circular imports, lint clean.",
+    "register_websockets(app) helper correctly mounts /api/ws/admin/live-progress/{test_id} on app directly (not on the /api APIRouter) — path is still /api/ws/... because the websocket route itself is declared with /api prefix. Verified working via live ws handshake + 2.5s payload push.",
+    "Idempotent attempt start verified end-to-end: unique index on attempts.token_id + try/except returning existing attempt on DuplicateKeyError works (tests/test_refactor_regression.py::TestIdempotentStart).",
+    "WebSocket auth verified to: (a) accept valid admin JWT (b) reject invalid string tokens (c) reject student JWTs. All three assertions pass.",
+    "CORS middleware still registered AFTER include_router — FastAPI handles this fine but convention is to register middleware before routes. Style nit only.",
+    "Admin PATCH /admin/tests/{id} is full-body replace semantics (uses TestIn.model_dump() in $set). Callers must send the full proctoring_config or defaults will re-apply. Document or switch to .model_dump(exclude_unset=True) if partial PATCH is desired.",
+    "Attempt doc is missing 'env_scan_video_path' key at creation; populated lazily on public upload. Causes test 'in' assertion failure — pre-existing, trivial defensive fix."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (fixture: added proctoring_config with id_ocr=False on created_test; updated test_patch_test to preserve that config on revert so downstream TestStudentFlow/TestGrading/TestBulkCsv/TestConcurrency don't cascade-fail on ID-gate)",
+    "/app/backend/tests/test_refactor_regression.py (NEW — 13 tests: root, admin docs, public env-scan, env-scan-handoff flow, files auth, idempotent start, websocket live-progress with valid/invalid/student tokens)"
+  ],
+  "success_rate": {"backend": "98.96% (95/96)", "frontend": "not tested (backend-only request)"},
+  "test_credentials": "admin@himt.edu / himt12345 (seeded on startup; verified via /admin/login + /admin/me)",
+  "seed_data_creation": "Per-run: 1-2 TEST_RVR_*/TEST_REFACTOR_* test documents + 2-3 questions each + 2-4 invites + 3-5 attempts + 1 env_scan_handoff. All prefixed with TEST_ for easy admin dashboard cleanup.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Full suite is: backend_test.py (45) + test_iteration5_bugfixes.py (15) + test_question_banks.py (23) + test_refactor_regression.py (13) = 96 tests. Run with: REACT_APP_BACKEND_URL=<url> pytest tests/ -v -o asyncio_mode=auto (pytest-asyncio is needed for WS tests). The env_scan_video_path failure is a one-line fix in routers/student_routes.py attempt defaults. DO NOT PATCH /admin/tests/{id} without sending full proctoring_config — it will silently re-enable id_ocr. Admin seeded via ADMIN_SEED_EMAIL/ADMIN_SEED_PASSWORD env vars.",
+  "rca of the issue": "test_get_attempt_has_env_scan_fields asserts 'env_scan_video_path' key exists in GET /api/admin/attempts/{id} response. routers/student_routes.py ~L130-157 defines the attempt insert doc; it sets env_scan_paths=[] but does NOT set env_scan_video_path=None. The field only appears in Mongo after a mobile public upload in routers/public_routes.py L78 ($set: {env_scan_video_path}). Fix: add 'env_scan_video_path': None to the attempt defaults dict. Pre-existing, not a refactor regression."
+}

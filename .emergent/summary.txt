@@ -1,152 +1,72 @@
 <analysis>**original_problem_statement**: 
 Design a secure, web-based examination portal for maritime students (HIMT). The system replaces MCQs with a Real-time Voice-Response (RVR) model. Core requirements: 5-second rule to detect voice, concurrent streams (webcam, screen, audio), AI grading engine (GPT-4o API) + Human evaluator, extensive proctoring (360 environment scan, ID OCR, lockdown browser, gaze tracking, audio fingerprinting, etc.), Admin portal (test configs, batch assignments, live monitoring, bulk CSV uploads), and scheduled testing.
-*Newly Added Requirements*: 
-- Question Banks (randomly sample questions per attempt)
-- Real-time WebSockets for admin live monitor
-- Proctoring severity score on rank sheets
-- Real-time transcription via browser Web Speech API (replaces Whisper due to speed/auth issues)
-- 75% fuzzy name matching on ID OCR before allowing test start
-- Mobile QR code handoff for 360° environment scan.
+*Recently Added/Modified Requirements*:
+- Session-long continuous recording (starts during environment check and persists through submission)
+- Force auto-fullscreen combined with Entire Screen Share.
+- Hidden live transcription (Web Speech API works silently in the background).
+- Bulk selection and deletion of attempts with auto-cascading ranksheets.
+- Downloadable Student Instructions and Admin Manuals directly from the dashboard.
+- Display of 360° scan video and captured ID card in the Admin Grading view.
 
 **User's preferred language**: English. (INSTRUCT NEXT AGENT: You MUST automatically detect the user's primary language from their messages inside the <trajectory> tag and INSTRUCT next agent to respond in the user's preferred language only. Proceed in English.)
 
 **what currently exists?** 
-A robust React frontend and FastAPI backend. Admin dashboard features test scheduling, proctoring toggles, Question Banks management, bulk uploads, WebSocket-powered Live Monitor, and Ranksheets with proctoring severity scores. The student flow handles ID OCR verification (strictly gated by 75% name match and video permission), a Mobile QR handoff for 360° room scanning, and a Live Test interface capturing watermarked screen recording and webcam. Real-time audio transcription is handled natively by the browser's Web Speech API, with asynchronous AI grading via GPT-4o on the backend.
+A robust React frontend and FastAPI backend. Admin dashboard features test scheduling, Question Banks, bulk attempt deletion, live WebSockets monitor, HTML manuals (Student/Admin), auto-updating ranksheets, and an Attempt Grading view that now includes the student's 360° mobile scan and captured ID card. The student flow handles strict ID OCR (75% fuzzy match), Mobile QR 360° handoff, and a seamless  module that starts recording the webcam during the  and maintains it through the . Live STT runs silently in the background via browser Web Speech API. The final completion screen is simplified to a minimal Thank You page without grading status.
 
 **Last working item**: 
-- **Last item agent was working**: Mobile QR handoff for 360° room scan and Downloadable Student Instructions. Agent implemented  endpoints,  frontend, and HTML generation for instructions.
-- **Status**: USER VERIFICATION PENDING
-- **Agent Testing Done**: Y (Manual curl/bash and screenshots)
-- **Which testing method agent to use?**: both (Needs  for full regression, as previous attempts to run it were interrupted by timeouts).
-- **User Testing Done**: N
+    - Last item agent was working: Removing the live transcription UI panel from the student's view during the test (keeping STT running silently) and simplifying the  page to just show a Thanks for submission message without evaluation details. Agent also proposed an auto-close tab feature for security.
+    - Status: USER VERIFICATION PENDING
+    - Agent Testing Done: Y (Screenshots and linting)
+    - Which testing method agent to use? both (Due to major architectural changes like continuous session recording and bulk deletion, a complete run of  is required. Previous attempts timed out).
+    - User Testing Done: N
 
 **All Pending/In progress Issue list**: 
-Issue 1: Run Full E2E Automated Regression Tests
-  - Attempted fixes: Agent attempted to run  twice during the session, but both attempts were interrupted by  timeouts before execution completed.
-  - Next debug checklist: Run  focusing on the newly integrated WebSockets, Question Bank generation logic, Web Speech API transcription payloads, and the Mobile QR Handoff flow. 
-  - Why fix this issue and what will be achieved with the fix?: Massive architectural additions were made. Ensuring no silent regressions exist is critical before declaring the app stable.
-  - Status: TESTING PENDING
-  - Is recurring issue? N
-  - Should Test frontend/backend/both after fix? Both
-  - Blocked on other issue: None
+  Issue 1: Run Full E2E Automated Regression Tests
+     - Attempted fixes: Agent attempted to run  after bulk operations and WebSocket changes, but it timed out before execution completed due to context limits.
+     - Next debug checklist: Run  focusing on the new continuous session recording (), bulk attempt deletion, auto-fullscreen integration, and background Web Speech API. Break down tests or run efficiently to avoid timeouts. 
+     - Why fix this issue and what will be achieved with the fix?: Massive flow changes (recording starting at EnvCheck and persisting to LiveTest) were implemented. Ensuring no silent regressions or unhandled edge cases exist is critical.
+     - Status: TESTING PENDING
+     - Is recurring issue? Y (Testing agent interrupted multiple times across jobs)
+     - Should Test frontend/backend/both after fix? Both
+     - Blocked on other issue: None
 
 **In progress Task List**: 
 None.
 
 **Upcoming and Future Tasks**
-- P1: Refactor  into modular routers (e.g., admin, student, websockets, grading). It is currently over 1500 lines and becoming unmanageable.
+- P0: Refactor  into modular routers (e.g., admin, student, websockets, grading). It is now over 1600 lines and difficult to manage.
 - P2: Schedule reminder email trigger (24h and 1h prior to test).
 - P2: Embed the Mobile QR code directly into the student's invite email to reduce onboarding friction.
 - P2: Device Preflight panel on StudentGate to test mic/camera/network before test commitment.
+- P3: Auto-close browser tab after 10 seconds on the TestComplete page to prevent lingering access on shared lab machines.
 
 **Completed work in this session**
-- Watermarked screen recording using Canvas compositing ()
-- WebSocket-based Live Monitor streaming (, )
-- Proctoring severity score added to ranksheets ()
-- Question Banks CRUD & legacy question migration (, )
-- Migrated STT from OpenAI Whisper to Browser Web Speech API for instant UI transcription and blocking resolution (, )
-- Idempotent  logic and DB deduplication ()
-- 75% fuzzy name matching on ID OCR (, )
-- Live camera framing guide & video track permission gating (, )
-- Mobile QR handoff for 360° room scanning (, )
-- Downloadable HTML Student Instructions ()
+- Fixed black screen webcam bugs in  and .
+- Cleaned up Student name font (removed garish serif) on Student Gate.
+- Created  for continuous session-long webcam/mic recording starting at Environment Check.
+- Forced simultaneous auto-fullscreen and Entire Screen Share prompt.
+- Hardened Web Speech API STT (auto-restarts on end).
+- Hid live transcription text from the student UI (runs silently).
+- Simplified  page (removed grading status pills).
+- Added multi-select bulk attempt deletion to Admin Dashboard.
+- Fixed Admin Ranksheet frontend state to auto-update after bulk attempt deletions.
+- Updated Student Instructions (Hindustan Institute, correct ID rules, added HIMT logo).
+- Created downloadable  and linked it in the Admin Dashboard.
+- Added 360° scan video playback and Captured ID Card display to .
+- Removed misleading 3-pill feature block from the landing page.
 
 **Earlier issues found/mentioned but not fixed**
-Issue 1: Automated Test Suite Execution
-- Debug checklist: Review  (created but not run). Execute .
-- Why to solve this issue and what will be achieved with this? Validates backend stability after major refactors.
-- Should Test frontend/backend/both after fix: Both
-- Is recurring issue? Y (Interrupted twice)
+None. All newly mentioned UI, continuous recording, and backend bugs were resolved.
 
 **Known issue recurrence from previous fork**
-- Issue recurrence in previous fork: None.
-- Recurrence count: 0
-- Status: RESOLVED
-
-**Code Architecture**
-
-
-**Key Technical Concepts**
-- Frontend: React.js, WebSockets, WebRTC Canvas Compositing (watermarking), Web Speech API (real-time STT), , QR Code generation.
-- Backend: FastAPI, MongoDB (Motor Async), WebSockets, Asyncio BackgroundTasks, fuzzy string matching (difflib).
-
-**key DB schema**
-- : id, title, scheduled_start, proctoring_config
-- : id, name, is_auto_migrated, created_at
-- : id, test_id (legacy), bank_id, text, key_concepts
-- : id, test_id, token_id, status, ai_total_score, proctoring_flags
-- : id, attempt_id, status, video_path
-
-**changes in tech stack**
-- **Whisper API Removed**: Switched to browser-native  for frontend STT to resolve latency and integration key errors.
-- **WebSockets added** for Admin Live Monitoring.
-
-**All files of reference**
-- : Core routing. Contains new websocket and QR handoff endpoints.
-- : (NEW) Handles the mobile phone side of the 360 camera scan.
-- : Updated heavily for Web Speech API and video permission gating.
-- : Updated with Camera ID framing overlay and 75% fuzzy match blocking.
-- : (NEW) Generates downloadable HTML guide.
-
-**Areas that need refactoring**
--  is >1500 lines. **P0 Priority for next architectural step:** Break this down into , , and .
-
-**key api endpoints**
-- : Realtime monitor.
-- : Bank CRUD.
-- : Mobile QR entry point.
-- : Audio submission (now expects  payload).
-
-**Critical Info for New Agent**
-- **STT Shift**: Do NOT attempt to fix or use Whisper. The application now deliberately uses the browser's native  to transcribe audio on the frontend, passing the text down to the backend.
-- **Testing Agent Limits**: The previous agent tried to run  twice, but it timed out/interrupted due to context limits. Break your tests down or run them efficiently.
-- **Idempotency**:  is strictly idempotent now to prevent duplicate rank sheet entries.
-- **ID Matching**: Students *cannot* proceed past  unless OCR detects a 75% fuzzy match to their assigned name.
-
-**documents and test reports created in this job**
--  (Updated)
--  (Created but not executed)
-
-**Last 10 User Messages and any pending HUMAN messages**
-1. *User*: Start Priority 1 PRD Items (Watermark, WebSockets, Severity Score). (DONE)
-2. *User*: Add Question Banks and ability to select random sets. (DONE)
-3. *User*: Whisper transcription is erroring and too slow/blocking. (DONE - Replaced with Web Speech API)
-4. *User*: Duplicate ranksheet entries + ID OCR not strict enough (needs 75% fuzzy match). (DONE)
-5. *User*: Add live camera framing for ID upload + block test if no video permission. (DONE)
-6. *User*: Asked how 360 degree scan works. Agent explained and offered QR handoff.
-7. *User*: Requested Mobile QR handoff + Downloadable instruction module. (DONE)
-
-**Project Health Check:**
-- Broken: E2E Regression coverage is out of date due to aborted testing agent runs.
-- Mocked: Web FaceDetector API gracefully bypassed on unsupported browsers.
-
-**3rd Party Integrations**
-- OpenAI GPT-4o (AI Grading) — uses Emergent LLM Key
-
-**Testing status**
-- Testing agent used after significant changes: ATTEMPTED BUT FAILED (Timed out).
-- Troubleshoot agent used after agent stuck in loop: NO.
-- Test files created: 
-- Known regressions: None detected visually, but core backend logic heavily modified.
-
-**Credentials to test flow:**
-Admin:  / 
-
-**What agent forgot to execute**
-- The main agent successfully implemented all user requests, but could not successfully complete a  execution to validate the massive architectural changes (WebSockets, Question Banks, QR Handoff).
-
-**Debugging checklist for current issue**
-    Issue: Missing Automated Regression Testing
-    Frontend files to check: 
-    - E2E flows through 
-    Backend files to check: 
-    - Run 
-    - Run existing 
-    ============================= test session starts ==============================
+  - Issue recurrence in previous fork:  timeout.
+  - Recurrence count: 3 (failed in previous and current fork)
+  - Status: TESTING PENDING
+  Note: If testing agent timeouts persist, you may need to break testing into smaller, focused chunks or utilize standard ============================= test session starts ==============================
 platform linux -- Python 3.11.15, pytest-9.0.3, pluggy-1.6.0
 rootdir: /app
 plugins: anyio-4.13.0
-collected 45 items / 1 error
+collected 60 items / 1 error
 
 ==================================== ERRORS ====================================
 ____________ ERROR collecting backend/tests/test_question_banks.py _____________
@@ -157,4 +77,101 @@ E   assert ''
 =========================== short test summary info ============================
 ERROR backend/tests/test_question_banks.py - AssertionError: REACT_APP_BACKEN...
 !!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
-=============================== 1 error in 0.89s ===============================</analysis>
+=============================== 1 error in 1.06s =============================== directly.
+
+**Code Architecture**
+
+
+**Key Technical Concepts**
+- Frontend: React.js, WebSockets, WebRTC Canvas Compositing, Web Speech API (silent background STT), , QR Code generation,  (singleton media recorder manager).
+- Backend: FastAPI, MongoDB (Motor Async), WebSockets, Asyncio BackgroundTasks, fuzzy string matching (difflib).
+
+**key DB schema**
+- : id, title, scheduled_start, proctoring_config
+- : id, name, is_auto_migrated, created_at
+- : id, test_id, token_id, status, ai_total_score, proctoring_flags, transcription_source (browser/audio_only)
+- : id, attempt_id, status, env_scan_video_path
+
+**changes in tech stack**
+- **Continuous Media Session**: Media streams and MediaRecorders are now initiated in  via  and handed off securely to  without stopping tracks. 
+
+**All files of reference**
+-  (NEW): Singleton managing continuous webcam/mic recording across React routes.
+- : Initiates session recording, displays ID framing, and shows Session recording active badge.
+- : Handles auto-fullscreen, silent background STT, answers submission.
+- : Added bulk attempt delete checkboxes and ranksheet refresh callbacks.
+- : Updated to render captured ID card and 360 env scan video.
+- : Added endpoints for bulk attempt deletion and admin manual serving.
+-  (NEW): Generates HTML Admin Manual.
+- : Rewritten to be a simple, minimal completion screen.
+
+**Areas that need refactoring**
+- : Over 1600 lines. Needs division into , , etc. This is P0.
+
+**key api endpoints**
+- : Deletes selected attempts and cascades db cleanups.
+- : Serves HTML manual file.
+- : Serves HTML student instructions file.
+
+**Critical Info for New Agent**
+- **Silent STT**: The student UI should *not* show live transcription text (this was explicitly requested and removed). The Web Speech API  runs in the background and sends text alongside the audio blob on submission. Do not add it back.
+- **Session Recording**: The webcam/mic stream is now turned on in  and stays running via the  singleton. Beware of unmounting tracks inadvertently before test completion.
+- **Server.py size**: The file is becoming unwieldy. The next substantial backend change should likely be preceded by a router refactor to avoid editing conflicts.
+
+**documents and test reports created in this job**
+- 
+-  (Created by testing agent right before it timed out)
+- 
+
+**Last 10 User Messages and any pending HUMAN messages**
+1. *User*: Font needs fixing, 360 QR and Live camera show black screens upon start. (DONE)
+2. *User*: Update student instructions (wording, logo). (DONE)
+3. *User*: Add bulk delete for attempts, Fix audio transcription, 360 videos not showing in admin, force full screen sharing. (DONE)
+4. *User*: 4 text/content changes (Hindustan, remove 5-day warning, remove College ID mandate, remove landing page pills). (DONE)
+5. *User*: Make ranksheet auto-delete row when an attempt is deleted. (DONE - frontend state refresh fixed).
+6. *User*: Asked for concurrent capacity max, and requested a downloadable Admin Manual. (DONE -  created).
+7. *User*: 1. Properly capture ID and show in admin grading. 2. Auto-fullscreen upon start. 3. Continuous recording from EnvCheck to Submission. 4. Proper live transcription. (DONE)
+8. *User*: Hide live transcript from students during test, and simplify TestComplete page to just a Thank You. (DONE)
+*(No pending Human Messages)*
+
+**Project Health Check:**
+- Broken: Testing Agent timeout loop. E2E tests are out of date for continuous recording changes.
+- Mocked: None currently.
+
+**3rd Party Integrations**
+- OpenAI GPT-5.1 (AI Grading) — uses Emergent LLM Key
+
+**Testing status**
+- Testing agent used after significant changes: ATTEMPTED BUT FAILED (Timed out again).
+- Troubleshoot agent used after agent stuck in loop: NO.
+- Test files created: 
+- Known regressions: Testing agent hasn't fully passed, though manual verifications/screenshots of the new session media flow look good.
+
+**Credentials to test flow:**
+Admin:  / 
+
+**What agent forgot to execute**
+- The agent was unable to successfully finish a  run.
+
+**Debugging checklist for current issue**
+    Issue: Missing Automated Regression Testing
+    Frontend files to check: 
+    - E2E continuous recording flow:  ->  ->  -> 
+    Backend files to check: 
+    -  and 
+    ============================= test session starts ==============================
+platform linux -- Python 3.11.15, pytest-9.0.3, pluggy-1.6.0
+rootdir: /app
+plugins: anyio-4.13.0
+collected 60 items / 1 error
+
+==================================== ERRORS ====================================
+____________ ERROR collecting backend/tests/test_question_banks.py _____________
+backend/tests/test_question_banks.py:21: in <module>
+    assert BASE_URL, "REACT_APP_BACKEND_URL must be set"
+E   AssertionError: REACT_APP_BACKEND_URL must be set
+E   assert ''
+=========================== short test summary info ============================
+ERROR backend/tests/test_question_banks.py - AssertionError: REACT_APP_BACKEN...
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+=============================== 1 error in 0.50s ===============================</analysis>

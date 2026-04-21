@@ -1,0 +1,584 @@
+"""Admin-only endpoints: login, tests, question banks, invites, attempts, grading, docs."""
+import csv
+import io as _io
+import uuid
+from datetime import datetime, timezone, timedelta
+from typing import Optional
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Response, UploadFile
+
+from core import db, now_iso, hash_pwd, check_pwd, make_token, require_admin
+from models import (
+    AdminLoginIn, TestIn, QuestionBankIn, QuestionIn, InviteIn, HumanGradeIn,
+)
+from grading import grade_attempt_task, build_live_progress
+from student_instructions import STUDENT_INSTRUCTIONS_HTML
+from admin_manual import ADMIN_MANUAL_HTML
+
+router = APIRouter()
+
+
+# ---------- Admin Auth ----------
+@router.post("/admin/login")
+async def admin_login(body: AdminLoginIn):
+    admin = await db.admins.find_one({"email": body.email.lower()})
+    if not admin or not check_pwd(body.password, admin["password_hash"]):
+        raise HTTPException(401, "Invalid credentials")
+    token = make_token({"sub": admin["id"], "role": "admin", "email": admin["email"]}, hours=24)
+    return {
+        "token": token,
+        "admin": {"id": admin["id"], "email": admin["email"], "name": admin["name"]},
+    }
+
+
+@router.get("/admin/me")
+async def admin_me(admin=Depends(require_admin)):
+    return admin
+
+
+# ---------- Tests ----------
+@router.post("/admin/tests")
+async def create_test(body: TestIn, admin=Depends(require_admin)):
+    doc = {
+        "id": str(uuid.uuid4()),
+        "created_by": admin["id"],
+        "created_at": now_iso(),
+        "is_active": True,
+        **body.model_dump(),
+    }
+    await db.tests.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@router.get("/admin/tests")
+async def list_tests(admin=Depends(require_admin)):
+    tests = await db.tests.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    for t in tests:
+        selections = t.get("question_selections") or []
+        specific = t.get("specific_question_ids") or []
+        effective = sum(int(s.get("count") or 0) for s in selections) + len(specific)
+        if effective == 0:
+            effective = await db.questions.count_documents({"test_id": t["id"]})
+        t["question_count_actual"] = effective
+        t["attempts_count"] = await db.attempts.count_documents({"test_id": t["id"]})
+    return tests
+
+
+@router.get("/admin/tests/{test_id}")
+async def get_test(test_id: str, admin=Depends(require_admin)):
+    t = await db.tests.find_one({"id": test_id}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    return t
+
+
+@router.patch("/admin/tests/{test_id}")
+async def update_test(test_id: str, body: TestIn, admin=Depends(require_admin)):
+    await db.tests.update_one({"id": test_id}, {"$set": body.model_dump()})
+    return await db.tests.find_one({"id": test_id}, {"_id": 0})
+
+
+@router.delete("/admin/tests/{test_id}")
+async def delete_test(test_id: str, admin=Depends(require_admin)):
+    await db.tests.delete_one({"id": test_id})
+    await db.questions.delete_many({"test_id": test_id})
+    return {"ok": True}
+
+
+# ---------- Question Banks ----------
+@router.post("/admin/question-banks")
+async def create_bank(body: QuestionBankIn, admin=Depends(require_admin)):
+    doc = {
+        "id": str(uuid.uuid4()),
+        "created_by": admin["id"],
+        "created_at": now_iso(),
+        **body.model_dump(),
+    }
+    await db.question_banks.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@router.get("/admin/question-banks")
+async def list_banks(admin=Depends(require_admin)):
+    banks = await db.question_banks.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    for b in banks:
+        b["question_count"] = await db.questions.count_documents({"bank_id": b["id"]})
+    return banks
+
+
+@router.get("/admin/question-banks/{bank_id}")
+async def get_bank(bank_id: str, admin=Depends(require_admin)):
+    b = await db.question_banks.find_one({"id": bank_id}, {"_id": 0})
+    if not b:
+        raise HTTPException(404, "Bank not found")
+    b["question_count"] = await db.questions.count_documents({"bank_id": bank_id})
+    return b
+
+
+@router.patch("/admin/question-banks/{bank_id}")
+async def update_bank(bank_id: str, body: QuestionBankIn, admin=Depends(require_admin)):
+    res = await db.question_banks.update_one({"id": bank_id}, {"$set": body.model_dump()})
+    if res.matched_count == 0:
+        raise HTTPException(404, "Bank not found")
+    return await db.question_banks.find_one({"id": bank_id}, {"_id": 0})
+
+
+@router.delete("/admin/question-banks/{bank_id}")
+async def delete_bank(bank_id: str, admin=Depends(require_admin)):
+    in_use = await db.tests.count_documents({"question_selections.bank_id": bank_id})
+    if in_use:
+        raise HTTPException(400, f"Bank is referenced by {in_use} test(s). Remove selections first.")
+    await db.question_banks.delete_one({"id": bank_id})
+    await db.questions.delete_many({"bank_id": bank_id})
+    return {"ok": True}
+
+
+@router.get("/admin/question-banks/{bank_id}/questions")
+async def list_bank_questions(bank_id: str, admin=Depends(require_admin)):
+    return await db.questions.find({"bank_id": bank_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+
+
+@router.post("/admin/question-banks/{bank_id}/questions")
+async def add_bank_question(bank_id: str, body: QuestionIn, admin=Depends(require_admin)):
+    b = await db.question_banks.find_one({"id": bank_id})
+    if not b:
+        raise HTTPException(404, "Bank not found")
+    payload = body.model_dump()
+    payload["bank_id"] = bank_id
+    doc = {"id": str(uuid.uuid4()), "created_at": now_iso(), **payload}
+    await db.questions.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@router.post("/admin/question-banks/{bank_id}/questions/bulk")
+async def bulk_upload_bank_questions(bank_id: str, file: UploadFile = File(...), admin=Depends(require_admin)):
+    b = await db.question_banks.find_one({"id": bank_id})
+    if not b:
+        raise HTTPException(404, "Bank not found")
+    data = await file.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    reader = csv.DictReader(_io.StringIO(text))
+    created, errors = [], []
+    for i, row in enumerate(reader, start=2):
+        try:
+            text_val = (row.get("text") or "").strip()
+            if not text_val:
+                errors.append({"row": i, "error": "empty text"})
+                continue
+            raw_kc = (row.get("key_concepts") or "").strip()
+            kc = [s.strip() for s in raw_kc.replace(";", "|").split("|") if s.strip()]
+            doc = {
+                "id": str(uuid.uuid4()),
+                "bank_id": bank_id,
+                "text": text_val,
+                "key_concepts": kc,
+                "ideal_answer": (row.get("ideal_answer") or "").strip(),
+                "max_score": float(row.get("max_score") or 10),
+                "created_at": now_iso(),
+            }
+            await db.questions.insert_one(doc)
+            doc.pop("_id", None)
+            created.append(doc)
+        except Exception as e:
+            errors.append({"row": i, "error": str(e)})
+    return {"created": len(created), "errors": errors, "questions": created}
+
+
+# ---------- Questions ----------
+@router.post("/admin/tests/{test_id}/questions")
+async def add_question(test_id: str, body: QuestionIn, admin=Depends(require_admin)):
+    t = await db.tests.find_one({"id": test_id})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    doc = {"id": str(uuid.uuid4()), "test_id": test_id, "created_at": now_iso(), **body.model_dump()}
+    await db.questions.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@router.get("/admin/tests/{test_id}/questions")
+async def list_questions(test_id: str, admin=Depends(require_admin)):
+    return await db.questions.find({"test_id": test_id}, {"_id": 0}).to_list(500)
+
+
+@router.patch("/admin/questions/{qid}")
+async def update_question(qid: str, body: QuestionIn, admin=Depends(require_admin)):
+    await db.questions.update_one({"id": qid}, {"$set": body.model_dump()})
+    return await db.questions.find_one({"id": qid}, {"_id": 0})
+
+
+@router.delete("/admin/questions/{qid}")
+async def delete_question(qid: str, admin=Depends(require_admin)):
+    await db.questions.delete_one({"id": qid})
+    return {"ok": True}
+
+
+@router.post("/admin/tests/{test_id}/questions/bulk")
+async def bulk_upload_questions(test_id: str, file: UploadFile = File(...), admin=Depends(require_admin)):
+    t = await db.tests.find_one({"id": test_id})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    data = await file.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    reader = csv.DictReader(_io.StringIO(text))
+    created, errors = [], []
+    for i, row in enumerate(reader, start=2):
+        try:
+            text_val = (row.get("text") or "").strip()
+            if not text_val:
+                errors.append({"row": i, "error": "empty text"})
+                continue
+            raw_kc = (row.get("key_concepts") or "").strip()
+            kc = [s.strip() for s in raw_kc.replace(";", "|").split("|") if s.strip()]
+            doc = {
+                "id": str(uuid.uuid4()),
+                "test_id": test_id,
+                "text": text_val,
+                "key_concepts": kc,
+                "ideal_answer": (row.get("ideal_answer") or "").strip(),
+                "max_score": float(row.get("max_score") or 10),
+                "created_at": now_iso(),
+            }
+            await db.questions.insert_one(doc)
+            doc.pop("_id", None)
+            created.append(doc)
+        except Exception as e:
+            errors.append({"row": i, "error": str(e)})
+    return {"created": len(created), "errors": errors, "questions": created}
+
+
+@router.get("/admin/questions/sample-csv")
+async def sample_questions_csv(admin=Depends(require_admin)):
+    content = (
+        "text,key_concepts,ideal_answer,max_score\n"
+        "What is the function of a ballast tank?,ballast|stability|water|weight,"
+        "Ballast tanks are compartments that hold water to improve ship stability and trim.,10\n"
+        "Explain SOLAS convention.,SOLAS|safety|life|sea|international,"
+        "Safety of Life at Sea — IMO convention regulating minimum safety standards for merchant ships.,10\n"
+        "What is the purpose of a rudder?,steering|direction|hydrodynamic,"
+        "A rudder is a flat plate that steers the ship by redirecting water flow.,8\n"
+    )
+    return Response(
+        content=content,
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=himt_questions_sample.csv"},
+    )
+
+
+# ---------- Invites ----------
+@router.post("/admin/tests/{test_id}/invite")
+async def create_invite(test_id: str, body: InviteIn, admin=Depends(require_admin)):
+    t = await db.tests.find_one({"id": test_id})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    batch_val = (body.batch or "").strip() or None
+    assigned = t.get("batches") or []
+    if batch_val and assigned and batch_val not in assigned:
+        raise HTTPException(
+            400,
+            f"Batch '{batch_val}' is not assigned to this test. Allowed: {', '.join(assigned) or 'none'}",
+        )
+    token_id = str(uuid.uuid4())
+    jwt_token = make_token(
+        {"sub": token_id, "role": "student", "email": body.email.lower(), "test_id": test_id, "name": body.student_name},
+        hours=72,
+    )
+    doc = {
+        "id": token_id,
+        "jwt": jwt_token,
+        "email": body.email.lower(),
+        "student_name": body.student_name,
+        "batch": batch_val,
+        "test_id": test_id,
+        "is_used": False,
+        "used_at": None,
+        "created_at": now_iso(),
+        "expires_at": (datetime.now(timezone.utc) + timedelta(hours=72)).isoformat(),
+    }
+    await db.tokens.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@router.get("/admin/tests/{test_id}/invites")
+async def list_invites(test_id: str, admin=Depends(require_admin)):
+    return await db.tokens.find({"test_id": test_id}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+
+@router.post("/admin/invites/bulk-delete")
+async def bulk_delete_invites(body: dict, admin=Depends(require_admin)):
+    ids = body.get("ids") or []
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(400, "ids list required")
+    res = await db.tokens.delete_many({"id": {"$in": ids}})
+    await db.attempts.delete_many({
+        "token_id": {"$in": ids},
+        "status": {"$in": ["in_progress", "grading"]},
+    })
+    return {"deleted": res.deleted_count}
+
+
+@router.delete("/admin/invites/{invite_id}")
+async def delete_invite(invite_id: str, admin=Depends(require_admin)):
+    res = await db.tokens.delete_one({"id": invite_id})
+    await db.attempts.delete_many({
+        "token_id": invite_id,
+        "status": {"$in": ["in_progress", "grading"]},
+    })
+    if res.deleted_count == 0:
+        raise HTTPException(404, "Invite not found")
+    return {"ok": True}
+
+
+@router.post("/admin/tests/{test_id}/invites/bulk")
+async def bulk_upload_invites(test_id: str, file: UploadFile = File(...), admin=Depends(require_admin)):
+    t = await db.tests.find_one({"id": test_id})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    data = await file.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    reader = csv.DictReader(_io.StringIO(text))
+    assigned = t.get("batches") or []
+    created, errors = [], []
+    for i, row in enumerate(reader, start=2):
+        try:
+            email = (row.get("email") or "").strip().lower()
+            name = (row.get("student_name") or row.get("name") or "").strip()
+            batch = (row.get("batch") or "").strip() or None
+            if not email or not name:
+                errors.append({"row": i, "error": "email and student_name required"})
+                continue
+            if batch and assigned and batch not in assigned:
+                errors.append({"row": i, "error": f"batch '{batch}' not assigned to this test"})
+                continue
+            token_id = str(uuid.uuid4())
+            jwt_token = make_token(
+                {"sub": token_id, "role": "student", "email": email, "test_id": test_id, "name": name},
+                hours=72,
+            )
+            doc = {
+                "id": token_id,
+                "jwt": jwt_token,
+                "email": email,
+                "student_name": name,
+                "batch": batch,
+                "test_id": test_id,
+                "is_used": False,
+                "used_at": None,
+                "created_at": now_iso(),
+                "expires_at": (datetime.now(timezone.utc) + timedelta(hours=72)).isoformat(),
+            }
+            await db.tokens.insert_one(doc)
+            doc.pop("_id", None)
+            created.append(doc)
+        except Exception as e:
+            errors.append({"row": i, "error": str(e)})
+    return {"created": len(created), "errors": errors, "invites": created}
+
+
+@router.get("/admin/invites/sample-csv")
+async def sample_invites_csv(admin=Depends(require_admin)):
+    content = (
+        "student_name,email,batch\n"
+        "Arjun Sharma,arjun.sharma@college.edu,DNS-2026-A\n"
+        "Priya Nair,priya.nair@college.edu,DNS-2026-A\n"
+        "Rahul Verma,rahul.verma@college.edu,DNS-2026-B\n"
+    )
+    return Response(
+        content=content,
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=himt_students_sample.csv"},
+    )
+
+
+@router.get("/admin/tests/{test_id}/invites/export-csv")
+async def export_invites_csv(test_id: str, request_host: Optional[str] = Query(None), admin=Depends(require_admin)):
+    t = await db.tests.find_one({"id": test_id}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    invites = await db.tokens.find({"test_id": test_id}, {"_id": 0}).sort("created_at", -1).to_list(2000)
+    base = (request_host or "").rstrip("/")
+    buf = _io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["student_name", "email", "batch", "status", "test_link", "token", "created_at"])
+    for inv in invites:
+        link = f"{base}/exam/{inv['jwt']}" if base else f"/exam/{inv['jwt']}"
+        w.writerow([
+            inv["student_name"], inv["email"], inv.get("batch") or "",
+            "used" if inv["is_used"] else "active",
+            link, inv["jwt"], inv["created_at"],
+        ])
+    safe_title = "".join(c if c.isalnum() else "_" for c in t.get("title", "test"))[:40]
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=himt_invites_{safe_title}.csv"},
+    )
+
+
+# ---------- Live progress monitoring ----------
+@router.get("/admin/tests/{test_id}/live-progress")
+async def test_live_progress(test_id: str, admin=Depends(require_admin)):
+    return await build_live_progress(test_id)
+
+
+# ---------- Attempts + Grading ----------
+@router.get("/admin/attempts")
+async def list_attempts(test_id: Optional[str] = None, admin=Depends(require_admin)):
+    q = {"test_id": test_id} if test_id else {}
+    items = await db.attempts.find(q, {"_id": 0}).sort("started_at", -1).to_list(500)
+    return items
+
+
+@router.post("/admin/attempts/bulk-delete")
+async def bulk_delete_attempts(body: dict, admin=Depends(require_admin)):
+    """Delete multiple attempts and their answers, and reset associated invite tokens
+    so those students can re-attempt if the admin re-issues the invite."""
+    ids = body.get("ids") or []
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(400, "ids list required")
+    attempts = await db.attempts.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "token_id": 1}).to_list(1000)
+    token_ids = [a["token_id"] for a in attempts if a.get("token_id")]
+    ans_res = await db.answers.delete_many({"attempt_id": {"$in": ids}})
+    evs_res = await db.env_scan_handoffs.delete_many({"attempt_id": {"$in": ids}})
+    att_res = await db.attempts.delete_many({"id": {"$in": ids}})
+    if token_ids:
+        await db.tokens.update_many(
+            {"id": {"$in": token_ids}},
+            {"$set": {"is_used": False, "used_at": None}},
+        )
+    return {
+        "deleted_attempts": att_res.deleted_count,
+        "deleted_answers": ans_res.deleted_count,
+        "deleted_env_scan_handoffs": evs_res.deleted_count,
+        "reset_tokens": len(token_ids),
+    }
+
+
+@router.get("/admin/attempts/{attempt_id}")
+async def get_attempt_admin(attempt_id: str, admin=Depends(require_admin)):
+    a = await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+    if not a:
+        raise HTTPException(404, "Not found")
+    a["answers"] = await db.answers.find({"attempt_id": attempt_id}, {"_id": 0}).to_list(500)
+    a["test"] = await db.tests.find_one({"id": a["test_id"]}, {"_id": 0})
+    return a
+
+
+@router.post("/admin/attempts/{attempt_id}/grade")
+async def human_grade(attempt_id: str, body: HumanGradeIn, admin=Depends(require_admin)):
+    a = await db.attempts.find_one({"id": attempt_id})
+    if not a:
+        raise HTTPException(404, "Not found")
+
+    human_total = 0.0
+    for ans_id, score in body.scores.items():
+        fb = (body.feedback or {}).get(ans_id, "")
+        await db.answers.update_one(
+            {"id": ans_id}, {"$set": {"human_score": float(score), "human_feedback": fb}}
+        )
+        human_total += float(score)
+
+    ai_total = a.get("ai_total_score") or 0.0
+    final = round(ai_total * 0.4 + human_total * 0.6, 2)
+    await db.attempts.update_one(
+        {"id": attempt_id},
+        {"$set": {
+            "human_total_score": round(human_total, 2),
+            "final_score": final,
+            "status": "graded",
+            "graded_at": now_iso(),
+            "graded_by": admin["id"],
+        }},
+    )
+    return await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+
+
+@router.post("/admin/attempts/{attempt_id}/regrade-ai")
+async def regrade_ai(attempt_id: str, background_tasks: BackgroundTasks, admin=Depends(require_admin)):
+    a = await db.attempts.find_one({"id": attempt_id})
+    if not a:
+        raise HTTPException(404, "Not found")
+    await db.attempts.update_one({"id": attempt_id}, {"$set": {"status": "grading"}})
+    background_tasks.add_task(grade_attempt_task, attempt_id)
+    return {"ok": True, "status": "grading"}
+
+
+@router.get("/admin/tests/{test_id}/ranksheet")
+async def ranksheet(test_id: str, admin=Depends(require_admin)):
+    attempts = await db.attempts.find({"test_id": test_id}, {"_id": 0}).to_list(500)
+    sev_map = {"low": 1, "medium": 2, "high": 3}
+    rows = []
+    for a in attempts:
+        flags = a.get("proctoring_flags") or []
+        sev_score = sum(sev_map.get((f or {}).get("severity", "medium"), 2) for f in flags)
+        high_count = sum(1 for f in flags if (f or {}).get("severity") == "high")
+        max_possible = a.get("max_possible_score") or 1
+        final = a.get("final_score")
+        integrity_penalty = min(20.0, sev_score * 1.5)
+        integrity_final = None
+        if final is not None:
+            penalty_pts = (final * integrity_penalty) / 100.0
+            integrity_final = round(max(0.0, final - penalty_pts), 2)
+        rows.append({
+            "attempt_id": a["id"],
+            "student_name": a["student_name"],
+            "email": a["student_email"],
+            "status": a["status"],
+            "ai_score": a.get("ai_total_score"),
+            "human_score": a.get("human_total_score"),
+            "final_score": final,
+            "max_possible": max_possible,
+            "proctoring_flags_count": len(flags),
+            "proctoring_severity_score": sev_score,
+            "proctoring_high_count": high_count,
+            "integrity_penalty_pct": round(integrity_penalty, 1),
+            "integrity_adjusted_score": integrity_final,
+            "submitted_at": a.get("submitted_at"),
+        })
+    rows.sort(
+        key=lambda r: (
+            r["integrity_adjusted_score"] is not None,
+            r["integrity_adjusted_score"] if r["integrity_adjusted_score"] is not None else -1,
+        ),
+        reverse=True,
+    )
+    for i, r in enumerate(rows, 1):
+        r["rank"] = i if r["integrity_adjusted_score"] is not None else None
+    return {"test_id": test_id, "rows": rows}
+
+
+# ---------- Admin docs + health ----------
+@router.post("/admin/health")
+async def admin_health(admin=Depends(require_admin)):
+    return {"ok": True, "admin": admin["email"]}
+
+
+@router.get("/admin/docs/student-instructions")
+async def student_instructions(admin=Depends(require_admin)):
+    return Response(
+        content=STUDENT_INSTRUCTIONS_HTML,
+        media_type="text/html",
+        headers={"Content-Disposition": 'attachment; filename="HIMT-Student-Instructions.html"'},
+    )
+
+
+@router.get("/admin/docs/admin-manual")
+async def admin_manual(admin=Depends(require_admin)):
+    return Response(
+        content=ADMIN_MANUAL_HTML,
+        media_type="text/html",
+        headers={"Content-Disposition": 'attachment; filename="HIMT-Admin-Manual.html"'},
+    )

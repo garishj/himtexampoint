@@ -5,7 +5,7 @@ import uuid
 import pytest
 import requests
 
-BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "https://secure-voice-exam.preview.emergentagent.com").rstrip("/")
+BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "https://voice-response-test.preview.emergentagent.com").rstrip("/")
 API = f"{BASE_URL}/api"
 
 ADMIN_EMAIL = "admin@himt.edu"
@@ -37,6 +37,18 @@ def created_test(admin_headers):
         "answer_duration_seconds": 30,
         "total_duration_minutes": 30,
         "proctoring_enabled": True,
+        # Disable ID OCR gate so downstream /questions fetches don't require
+        # a captured ID card upload during the automated test run.
+        "proctoring_config": {
+            "id_ocr": False,
+            "env_scan": True,
+            "face_tracking": True,
+            "gaze_tracking": True,
+            "audio_monitoring": True,
+            "screen_share": True,
+            "tab_switch_detection": True,
+            "copy_paste_blocking": True,
+        },
     }
     r = requests.post(f"{API}/admin/tests", json=payload, headers=admin_headers, timeout=30)
     assert r.status_code == 200, r.text
@@ -107,6 +119,18 @@ class TestTestsCRUD:
         assert r.json()["title"] == created_test["title"]
 
     def test_patch_test(self, admin_headers, created_test):
+        # Keep id_ocr disabled to not break downstream student-flow fixtures
+        # which rely on /questions returning items without an uploaded ID card.
+        pc_disabled = {
+            "id_ocr": False,
+            "env_scan": True,
+            "face_tracking": True,
+            "gaze_tracking": True,
+            "audio_monitoring": True,
+            "screen_share": True,
+            "tab_switch_detection": True,
+            "copy_paste_blocking": True,
+        }
         payload = {
             "title": created_test["title"] + "_UPD",
             "description": "updated",
@@ -115,13 +139,14 @@ class TestTestsCRUD:
             "answer_duration_seconds": 25,
             "total_duration_minutes": 20,
             "proctoring_enabled": False,
+            "proctoring_config": pc_disabled,
         }
         r = requests.patch(f"{API}/admin/tests/{created_test['id']}", json=payload, headers=admin_headers, timeout=15)
         assert r.status_code == 200
         # Revert some
         requests.patch(
             f"{API}/admin/tests/{created_test['id']}",
-            json={**payload, "title": created_test["title"], "question_count": 2, "proctoring_enabled": True},
+            json={**payload, "title": created_test["title"], "question_count": 2, "proctoring_enabled": True, "proctoring_config": pc_disabled},
             headers=admin_headers, timeout=15,
         )
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { studentApi } from "../lib/api";
 import { getCamMicStream } from "../lib/media";
@@ -6,7 +6,7 @@ import { setSessionCamStream, startSessionWebcamRecording, hasSessionWebcamRecor
 import { Button } from "../components/ui/button";
 import { Logo, Overline } from "../components/himt/Primitives";
 import { toast } from "sonner";
-import { Camera, IdCard, Rotate3D, CheckCircle2, ArrowRight, Upload } from "lucide-react";
+import { Camera, IdCard, Rotate3D, CheckCircle2, ArrowRight, Upload, RefreshCw, Loader2 } from "lucide-react";
 
 const DIRECTIONS = ["Front", "Left", "Right", "Behind"];
 
@@ -19,6 +19,8 @@ export default function EnvironmentCheck() {
   const [camOk, setCamOk] = useState(false);
   const [idUploaded, setIdUploaded] = useState(false);
   const [idOCR, setIdOCR] = useState(null);
+  const [idPreviewUrl, setIdPreviewUrl] = useState(null); // data-URL of last captured ID card shown to student
+  const [idUploading, setIdUploading] = useState(false);
   const [envCaptured, setEnvCaptured] = useState({});
   const [scanMode, setScanMode] = useState("phone"); // "phone" | "webcam"
   const [handoffToken, setHandoffToken] = useState(null);
@@ -30,11 +32,28 @@ export default function EnvironmentCheck() {
   const canvasRef = useRef(null);
   const api = studentApi(token);
 
-  // Keep BOTH the main preview and the ID-capture preview bound to the live
-  // stream. Using useEffect (instead of inline callback refs) avoids the
-  // pattern where React detaches + reattaches the video element on every
-  // render, which on some Windows laptops caused the ID preview to freeze
-  // on a black frame mid-capture.
+  // Callback refs that IMMEDIATELY bind the live stream to each <video>
+  // element as soon as it mounts (and re-bind on remount). A useEffect on
+  // [stream] isn't enough on some laptops: if a parent re-render remounts
+  // the <video>, the new DOM node has no srcObject and the preview stays
+  // black. Callback refs fire on every mount AND on every new stream.
+  const bindVideoEl = useCallback((el, refBox) => {
+    refBox.current = el;
+    if (!el) return;
+    if (stream && el.srcObject !== stream) {
+      try {
+        el.srcObject = stream;
+        const p = el.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (e) { /* noop */ }
+    }
+  }, [stream]);
+
+  const mainVideoRefCb = useCallback((el) => bindVideoEl(el, videoRef), [bindVideoEl]);
+  const idVideoRefCb   = useCallback((el) => bindVideoEl(el, idVideoRef), [bindVideoEl]);
+
+  // Belt-and-braces: also rebind whenever `stream` toggles (covers the case
+  // where callback ref fires before stream state is ready).
   useEffect(() => {
     if (!stream) return;
     [videoRef.current, idVideoRef.current].forEach((v) => {
@@ -101,25 +120,73 @@ export default function EnvironmentCheck() {
     }
   };
 
-  const snapshot = () => {
+  /**
+   * Wait until the main preview video is actually playing real frames
+   * (videoWidth > 0 and readyState >= HAVE_CURRENT_DATA). On slow laptops,
+   * drawing the video immediately after stream assignment yields a 0×0 /
+   * all-black canvas — which is why so many ID captures were failing OCR.
+   * Bail out after ~4s so the UI never hangs.
+   */
+  const waitForVideoReady = async () => {
+    const v = videoRef.current;
+    if (!v) return false;
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) return true;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    return v.videoWidth > 0;
+  };
+
+  const snapshot = async () => {
     if (!videoRef.current || !canvasRef.current) return null;
+    const ready = await waitForVideoReady();
+    if (!ready) return null;
     const v = videoRef.current;
     const c = canvasRef.current;
-    c.width = v.videoWidth || 640;
-    c.height = v.videoHeight || 480;
+    c.width = v.videoWidth || 1280;
+    c.height = v.videoHeight || 720;
     c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
-    return new Promise((resolve) => c.toBlob(resolve, "image/jpeg", 0.85));
+    return new Promise((resolve) => c.toBlob(resolve, "image/jpeg", 0.92));
   };
 
   const captureIdFromCamera = async () => {
     if (!camOk) return toast.error("Enable the camera first");
+    if (idUploading) return;
+    toast.loading("Capturing frame…", { id: "ocr" });
     const blob = await snapshot();
-    if (!blob) return toast.error("Camera not ready yet");
-    uploadIdCard(new File([blob], "id_card.jpg", { type: "image/jpeg" }));
+    if (!blob || blob.size < 5000) {
+      toast.error("Camera frame was not ready. Hold still and tap Capture again.", { id: "ocr", duration: 6000 });
+      return;
+    }
+    // Immediate local preview so student can see exactly what was captured,
+    // even before OCR comes back — they can decide to retake if blurred.
+    try {
+      if (idPreviewUrl) URL.revokeObjectURL(idPreviewUrl);
+    } catch (e) { /* noop */ }
+    setIdPreviewUrl(URL.createObjectURL(blob));
+    await uploadIdCard(new File([blob], "id_card.jpg", { type: "image/jpeg" }));
+  };
+
+  const handleIdFileUpload = (file) => {
+    if (!file) return;
+    try {
+      if (idPreviewUrl) URL.revokeObjectURL(idPreviewUrl);
+    } catch (e) { /* noop */ }
+    setIdPreviewUrl(URL.createObjectURL(file));
+    uploadIdCard(file);
+  };
+
+  const retakeId = () => {
+    try { if (idPreviewUrl) URL.revokeObjectURL(idPreviewUrl); } catch (e) { /* noop */ }
+    setIdPreviewUrl(null);
+    setIdOCR(null);
+    setIdUploaded(false);
   };
 
   const uploadIdCard = async (file) => {
     if (!attempt) return;
+    setIdUploading(true);
     toast.loading("Running OCR on ID card…", { id: "ocr" });
     try {
       const fd = new FormData();
@@ -139,13 +206,15 @@ export default function EnvironmentCheck() {
         );
       }
     } catch (e) {
-      toast.error("ID upload failed", { id: "ocr" });
+      toast.error("ID upload failed — please retake.", { id: "ocr", duration: 6000 });
+    } finally {
+      setIdUploading(false);
     }
   };
 
   const captureEnv = async (direction) => {
     const blob = await snapshot();
-    if (!blob) return toast.error("Camera not ready");
+    if (!blob) return toast.error("Camera not ready — hold still and retry.");
     const fd = new FormData();
     fd.append("direction", direction);
     fd.append("file", new File([blob], `${direction}.jpg`, { type: "image/jpeg" }));
@@ -184,7 +253,10 @@ export default function EnvironmentCheck() {
     }
   };
 
-  useEffect(() => () => { if (pollRef.current) clearInterval(pollRef.current); }, []);
+  useEffect(() => () => {
+    if (pollRef.current) clearInterval(pollRef.current);
+    try { if (idPreviewUrl) URL.revokeObjectURL(idPreviewUrl); } catch (e) { /* noop */ }
+  }, [idPreviewUrl]);
   const idOk = !requireId || idUploaded;
   const canProceed = camOk && idOk && allEnvDone;
 
@@ -222,7 +294,7 @@ export default function EnvironmentCheck() {
             testid="step-camera"
           >
             <div className="bg-black aspect-video rounded-sm overflow-hidden">
-              <video ref={videoRef} muted playsInline autoPlay className="w-full h-full object-cover" data-testid="env-webcam-preview" />
+              <video ref={mainVideoRefCb} muted playsInline autoPlay className="w-full h-full object-cover" data-testid="env-webcam-preview" />
             </div>
             <canvas ref={canvasRef} className="hidden" />
             {!camOk ? (
@@ -258,7 +330,7 @@ export default function EnvironmentCheck() {
               {/* Live framing preview with dashed overlay */}
               <div className="relative bg-black aspect-video rounded-sm overflow-hidden">
                 <video
-                  ref={idVideoRef}
+                  ref={idVideoRefCb}
                   playsInline muted autoPlay
                   className="absolute inset-0 w-full h-full object-cover"
                   data-testid="id-capture-preview"
@@ -280,6 +352,37 @@ export default function EnvironmentCheck() {
                   </div>
                 )}
               </div>
+
+              {/* Captured ID preview — shown after the student taps Capture
+                  so they can *see* what the examiner will receive and retake
+                  if blurred / glare / cropped. */}
+              {idPreviewUrl && (
+                <div className="bg-slate-50 border border-slate-300 rounded-sm p-3" data-testid="captured-id-preview">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 font-bold">
+                      Captured · review for clarity
+                    </span>
+                    {idUploading && <Loader2 size={12} className="animate-spin text-[#2563EB]" />}
+                  </div>
+                  <img
+                    src={idPreviewUrl}
+                    alt="Captured ID"
+                    className="w-full rounded-sm border border-slate-300 bg-black"
+                    data-testid="captured-id-image"
+                  />
+                  <div className="text-[11px] text-slate-600 mt-2 leading-snug">
+                    If the name or photo is blurry, glared, or cut off, tap <b>Retake</b> and hold the ID steady inside the dashed frame.
+                  </div>
+                  <button
+                    onClick={retakeId}
+                    disabled={idUploading}
+                    className="mt-2 w-full text-xs font-bold tracking-wider uppercase py-2 rounded-sm border border-slate-400 bg-white hover:bg-slate-50 disabled:opacity-50"
+                    data-testid="retake-id-btn"
+                  >
+                    <RefreshCw size={12} className="inline mr-1" /> Retake ID
+                  </button>
+                </div>
+              )}
 
               {/* Status */}
               {idOCR && (
@@ -305,20 +408,21 @@ export default function EnvironmentCheck() {
               <div className="flex gap-2">
                 <Button
                   onClick={captureIdFromCamera}
-                  disabled={!camOk}
-                  className="flex-1 bg-[#2563EB] text-white rounded-sm"
+                  disabled={!camOk || idUploading}
+                  className="flex-1 bg-[#2563EB] text-white rounded-sm disabled:opacity-60"
                   data-testid="capture-id-camera-btn"
                 >
-                  <Camera size={14} className="mr-1" /> Capture from Camera
+                  {idUploading ? <Loader2 size={14} className="mr-1 animate-spin" /> : <Camera size={14} className="mr-1" />}
+                  {idUploading ? "Working…" : (idPreviewUrl ? "Recapture" : "Capture from Camera")}
                 </Button>
                 <label className="flex-1">
                   <input
                     type="file" accept="image/*" capture="environment"
-                    className="hidden" disabled={!camOk}
-                    onChange={(e) => e.target.files[0] && uploadIdCard(e.target.files[0])}
+                    className="hidden" disabled={!camOk || idUploading}
+                    onChange={(e) => handleIdFileUpload(e.target.files[0])}
                     data-testid="id-upload-input"
                   />
-                  <span className={`w-full block text-center cursor-pointer px-4 py-2 border border-slate-300 rounded-sm text-sm font-bold ${!camOk ? "opacity-50 cursor-not-allowed" : "hover:bg-slate-50"}`}>
+                  <span className={`w-full block text-center cursor-pointer px-4 py-2 border border-slate-300 rounded-sm text-sm font-bold ${(!camOk || idUploading) ? "opacity-50 cursor-not-allowed" : "hover:bg-slate-50"}`}>
                     <Upload size={14} className="inline mr-1" /> Upload photo
                   </span>
                 </label>

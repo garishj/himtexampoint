@@ -150,10 +150,15 @@ export default function LiveTest() {
         toast.error("Webcam was disconnected — this has been flagged.", { duration: 8000 });
       };
       camStreamRef.current = cam;
-      // Defer srcObject assignment to an effect — the <video> element is
-      // rendered only after we leave the "ready" phase, so camVideoRef.current
-      // is null here on first invocation. The effect below handles both the
-      // initial render and any remounts.
+      // Bind the main mini-preview immediately via a callback ref (set below
+      // in the JSX). If the element is already mounted, force-assign now.
+      if (camVideoRef.current && camVideoRef.current.srcObject !== cam) {
+        try {
+          camVideoRef.current.srcObject = cam;
+          const p = camVideoRef.current.play();
+          if (p && typeof p.catch === "function") p.catch(() => {});
+        } catch (e) { /* noop */ }
+      }
 
       // Fullscreen lockdown FIRST — easier for the candidate to understand
       // "the whole browser is now the exam" before the screen-share dialog.
@@ -496,29 +501,65 @@ export default function LiveTest() {
   const finalize = async () => {
     setSubmitting(true);
     setPhase("saving");
+    const uploadWithRetry = async (blob, kind, label) => {
+      if (!blob || blob.size === 0) return { ok: false, skipped: true };
+      let lastErr = null;
+      for (let i = 1; i <= 3; i++) {
+        try {
+          const fd = new FormData();
+          fd.append("kind", kind);
+          fd.append("file", new File([blob], `${kind}.webm`, { type: blob.type || "video/webm" }));
+          await api.post(`/student/attempt/${attempt.id}/recording`, fd);
+          return { ok: true };
+        } catch (e) {
+          lastErr = e;
+          if (i < 3) await new Promise((r) => setTimeout(r, 800 * i));
+        }
+      }
+      console.warn(`[submit] ${label} upload failed after retries`, lastErr);
+      toast.warning(`${label} upload couldn't complete. Your answers are still submitted.`, { duration: 6000 });
+      return { ok: false, error: lastErr };
+    };
+
     try {
-      // Stop main recorders — use sessionMedia helper so we also release the
-      // underlying MediaStream when we're done with it.
+      // Stop webcam session recorder (always runs) and upload with retries.
       if (webcamRecorderRef.current) {
-        const webcamBlob = await stopSessionWebcamRecording();
+        toast.loading("Finalising session recording…", { id: "submit" });
+        let webcamBlob = null;
+        try { webcamBlob = await stopSessionWebcamRecording(); } catch (e) {}
         webcamRecorderRef.current = null;
         if (webcamBlob && webcamBlob.size > 0) {
-          const fd = new FormData();
-          fd.append("kind", "webcam");
-          fd.append("file", new File([webcamBlob], "webcam.webm", { type: webcamBlob.type || "video/webm" }));
-          await api.post(`/student/attempt/${attempt.id}/recording`, fd);
+          await uploadWithRetry(webcamBlob, "webcam", "Webcam recording");
         }
       }
       if (screenRecorderRef.current) {
-        const screenBlob = await screenRecorderRef.current.stop();
+        toast.loading("Uploading screen recording…", { id: "submit" });
+        let screenBlob = null;
+        try { screenBlob = await screenRecorderRef.current.stop(); } catch (e) {}
         if (screenBlob && screenBlob.size > 0) {
-          const fd = new FormData();
-          fd.append("kind", "screen");
-          fd.append("file", new File([screenBlob], "screen.webm", { type: screenBlob.type || "video/webm" }));
-          await api.post(`/student/attempt/${attempt.id}/recording`, fd);
+          await uploadWithRetry(screenBlob, "screen", "Screen recording");
         }
       }
-      await api.post(`/student/attempt/${attempt.id}/submit`);
+
+      // Submit the attempt itself — retry 3× on network blips. This is the
+      // *critical* call; if every retry fails we keep the student on the page
+      // with a clear error + a Retry button (see catch below).
+      toast.loading("Submitting your answers…", { id: "submit" });
+      let submitOk = false;
+      let submitErr = null;
+      for (let i = 1; i <= 3; i++) {
+        try {
+          await api.post(`/student/attempt/${attempt.id}/submit`);
+          submitOk = true;
+          break;
+        } catch (e) {
+          submitErr = e;
+          if (i < 3) await new Promise((r) => setTimeout(r, 1000 * i));
+        }
+      }
+      if (!submitOk) throw submitErr || new Error("Submission failed");
+
+      toast.success("Submitted successfully.", { id: "submit" });
       setPhase("done");
 
       // Fully release the session webcam + mic now that everything is uploaded.
@@ -531,8 +572,30 @@ export default function LiveTest() {
       if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) {} }
       nav(`/exam/${token}/complete`);
     } catch (e) {
-      toast.error("Submission failed — please contact admin.");
+      toast.error(
+        "Submission failed due to a network issue. Please check your connection and tap Retry — do NOT close this tab.",
+        { id: "submit", duration: 12000 },
+      );
+      setPhase("submit_failed");
     } finally { setSubmitting(false); }
+  };
+
+  // Retry entry point shown in the "submit_failed" UI below.
+  const retrySubmit = async () => {
+    setPhase("saving");
+    try {
+      toast.loading("Retrying submission…", { id: "submit" });
+      await api.post(`/student/attempt/${attempt.id}/submit`);
+      toast.success("Submitted successfully.", { id: "submit" });
+      releaseSessionMedia();
+      camStreamRef.current = null;
+      stopAllTracks(screenStreamRef.current);
+      if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) {} }
+      nav(`/exam/${token}/complete`);
+    } catch (e) {
+      toast.error("Still failing. Please check your internet connection and try once more.", { id: "submit", duration: 10000 });
+      setPhase("submit_failed");
+    }
   };
 
   if (phase === "loading" || !test) {
@@ -601,9 +664,25 @@ export default function LiveTest() {
         <Progress value={progress} className="h-0.5 rounded-none" />
       </header>
 
-      {/* Mini webcam preview */}
+      {/* Mini webcam preview — callback ref guarantees srcObject is bound
+          the instant the <video> mounts, even if React remounts the DOM node
+          (which was the root cause of reports "camera feed not showing"). */}
       <div className="fixed top-20 right-6 z-30 w-44 h-28 bg-black rounded-sm border border-slate-200 overflow-hidden shadow-lg">
-        <video ref={camVideoRef} muted playsInline autoPlay className="w-full h-full object-cover" data-testid="webcam-preview" />
+        <video
+          ref={(el) => {
+            camVideoRef.current = el;
+            if (el && camStreamRef.current && el.srcObject !== camStreamRef.current) {
+              try {
+                el.srcObject = camStreamRef.current;
+                const p = el.play();
+                if (p && typeof p.catch === "function") p.catch(() => {});
+              } catch (e) { /* noop */ }
+            }
+          }}
+          muted playsInline autoPlay
+          className="w-full h-full object-cover"
+          data-testid="webcam-preview"
+        />
         <div className="absolute top-1 left-1">
           <span className="h-2 w-2 rounded-full bg-red-500 recording-pulse inline-block" />
         </div>
@@ -661,8 +740,28 @@ export default function LiveTest() {
             </>
           )}
           {phase === "saving" && (
-            <div className="text-center">
-              <div className="font-mono text-slate-500 animate-pulse">Saving & transcribing…</div>
+            <div className="text-center" data-testid="saving-state">
+              <div className="font-mono text-slate-500 animate-pulse">Saving & uploading recordings… this can take up to a minute.</div>
+              <div className="text-xs text-slate-400 mt-2 font-mono">Do not close or refresh this tab.</div>
+            </div>
+          )}
+          {phase === "submit_failed" && (
+            <div className="text-center max-w-md" data-testid="submit-failed-state">
+              <AlertTriangle size={48} className="text-amber-500 mx-auto" />
+              <div className="font-display font-bold text-[#0A2540] text-2xl mt-4">
+                Submission didn't go through
+              </div>
+              <p className="text-slate-600 mt-3 text-sm">
+                Your answers are stored on your device. Please check your internet connection,
+                then tap Retry. Do <b>NOT</b> close this tab.
+              </p>
+              <Button
+                onClick={retrySubmit}
+                className="mt-6 bg-[#0A2540] text-white rounded-sm px-8 py-5 text-base font-bold"
+                data-testid="retry-submit-btn"
+              >
+                <CheckCircle2 size={16} className="mr-2" /> Retry Submission
+              </Button>
             </div>
           )}
           {phase === "done" && (

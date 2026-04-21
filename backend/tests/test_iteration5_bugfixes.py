@@ -19,7 +19,7 @@ import requests
 
 BASE_URL = os.environ.get(
     "REACT_APP_BACKEND_URL",
-    "https://secure-voice-exam.preview.emergentagent.com",
+    "https://voice-response-test.preview.emergentagent.com",
 ).rstrip("/")
 API = f"{BASE_URL}/api"
 

@@ -1,0 +1,85 @@
+"""Public/unauthenticated endpoints + file downloads + root health.
+
+- `/public/env-scan/*`: phone-side handoff for 360° room scan (no auth).
+- `/files/{path}`: authenticated download for videos/audio/ID images.
+- `/`: liveness probe.
+"""
+from typing import Optional
+
+from fastapi import APIRouter, File, HTTPException, Header, Query, Response, UploadFile
+
+from core import db, now_iso, decode_token, save_upload, get_object
+
+router = APIRouter()
+
+
+@router.get("/files/{path:path}")
+async def download_file(
+    path: str,
+    auth: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
+):
+    """Accepts token via query (for <video src>/<img src>) or Authorization header."""
+    token = None
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization[7:]
+    elif auth:
+        token = auth
+    if not token:
+        raise HTTPException(401, "Missing auth")
+    p = decode_token(token)
+    if p.get("role") not in ("admin", "student"):
+        raise HTTPException(403, "Forbidden")
+    rec = await db.files.find_one({"storage_path": path, "is_deleted": False}, {"_id": 0})
+    if not rec:
+        raise HTTPException(404, "File not found")
+    if p.get("role") == "student":
+        attempt = await db.attempts.find_one({"id": rec["attempt_id"]})
+        if not attempt or attempt.get("token_id") != p["sub"]:
+            raise HTTPException(403, "Not owner")
+    data, ct = get_object(path)
+    return Response(content=data, media_type=rec.get("content_type") or ct)
+
+
+@router.get("/public/env-scan/{handoff_token}")
+async def public_get_handoff(handoff_token: str):
+    """Unauthenticated — accessed from the student's phone via QR."""
+    h = await db.env_scan_handoffs.find_one({"id": handoff_token}, {"_id": 0})
+    if not h:
+        raise HTTPException(404, "Invalid or expired link")
+    if h.get("consumed_at"):
+        return {"status": "consumed"}
+    a = await db.attempts.find_one({"id": h["attempt_id"]}, {"_id": 0})
+    return {
+        "status": "pending",
+        "student_name": (a or {}).get("student_name"),
+        "record_seconds": 10,
+    }
+
+
+@router.post("/public/env-scan/{handoff_token}/upload")
+async def public_env_scan_upload(handoff_token: str, file: UploadFile = File(...)):
+    """Unauthenticated — the phone uploads the 10-second 360° video here."""
+    h = await db.env_scan_handoffs.find_one({"id": handoff_token})
+    if not h:
+        raise HTTPException(404, "Invalid or expired link")
+    if h.get("consumed_at"):
+        raise HTTPException(400, "Link already used")
+
+    attempt_id = h["attempt_id"]
+    rec = await save_upload(file, "env_scan_videos", attempt_id)
+
+    await db.env_scan_handoffs.update_one(
+        {"id": handoff_token},
+        {"$set": {"consumed_at": now_iso(), "video_path": rec["storage_path"]}},
+    )
+    await db.attempts.update_one(
+        {"id": attempt_id},
+        {"$set": {"env_scan_video_path": rec["storage_path"], "env_scan_mode": "mobile"}},
+    )
+    return {"ok": True}
+
+
+@router.get("/")
+async def root():
+    return {"service": "HIMT Assessment API", "status": "ok"}
