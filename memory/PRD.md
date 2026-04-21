@@ -84,15 +84,16 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P3**: Move CORS middleware registration before `include_router` (style)
 
 ## Recently resolved (Feb 2026 iteration 10 — carryover fixes)
-- ✅ **Test edit PATCH not saving** (user-reported): `TestPatchIn` was `extra="forbid"`, so the frontend's `...test` spread (which includes `id`, `created_at`, `attempts_count`, `question_count_actual`) made every PATCH return 422. Flipped to `extra="ignore"` — metadata fields are silently dropped, only declared fields persist via `exclude_unset=True`. Verified end-to-end with curl.
-- ✅ **Tab title now reads "HIMT Oral Assessment"** (was default CRA "Emergent | Fullstack App").
-- ✅ **StudentGate formatting** (user feedback "neatly formatted"): tightened vertical rhythm (`py-10` vs `py-16`), reduced name heading from `text-5xl` to `text-3xl sm:text-4xl`, matched card padding (`p-5`) and added iconography (Clock · Mic · Video · MonitorSmartphone · ShieldCheck), responsive CTA strip, smaller logo header bar. Equal-height cards with consistent borders.
-- ✅ **Invites batch dropdown**: now shows a clear helper subtitle below the field — "Assigned to this test · N batches" when restricted, or "No batches assigned — any label accepted. Edit the test to restrict." when the test has none. After the PATCH fix, batches genuinely persist so the dropdown populates correctly on subsequent visits.
-- ✅ **Production `ReferenceError: makeChunkUploader is not defined`** — re-added the missing imports in LiveTest.jsx.
-- ✅ **Client-error telemetry** — `POST /api/student/attempt/{id}/client-error` auto-captures startup failures (name/message/stack/UA/browser_info) and renders them in a red panel on `AdminAttemptGrade`.
-- ✅ **"Camera or screen permission denied" false-positive** — `getScreenStream` only rejects on positive `"browser"`/`"window"`, keeping `undefined`/`"screen"` as valid monitor shares; outer catch surfaces real error name+message.
-- ✅ **Chunked incremental recording uploads** — 5-second flushes + server-side `POST /recording-finalize` concatenation.
-- ✅ **LiveTest race conditions fixed** — sync refs + idempotent `POST /submit`.
+- ✅ **HIMT logo as favicon / tab icon** (user screenshot): stored locally at `/public/himt-favicon.png` (64×64), `/public/himt-logo-256.png`, `/public/favicon.ico` (multi-size 16/32/48/64). Linked in `public/index.html` via `rel="icon"`, `rel="shortcut icon"`, `rel="apple-touch-icon"`. `Primitives.Logo` now points at the local `/himt-logo-256.png` (no more external CDN dependency).
+- ✅ **Inline batch creation on the Invites tab** (user: "where should I create the batch — without batch I'm not able to create the link"): added a `+ Add batches` toggle on the batch field. Opens an inline mini-form — comma-or-newline-separated batch names → `PATCH /admin/tests/{id}` with merged list → dropdown repopulates instantly. Admins no longer have to navigate back to the Tests tab + Edit + Save just to add a batch. Verified end-to-end via curl (PATCH merges, invite create with new batch succeeds).
+- ✅ **Test edit PATCH not saving** — `TestPatchIn` flipped to `extra="ignore"` so the frontend's `...test` spread (id, attempts_count, etc.) doesn't 422.
+- ✅ **Tab title** — `<title>HIMT Oral Assessment</title>`.
+- ✅ **StudentGate neatly formatted** — tighter rhythm, smaller name heading, equal-height cards with iconography, responsive CTA strip.
+- ✅ **Production `ReferenceError: makeChunkUploader is not defined`** — re-added missing imports in LiveTest.jsx.
+- ✅ **Client-error telemetry** — new `POST /student/attempt/{id}/client-error` + global `window.onerror`/`unhandledrejection` hooks + red admin panel on grading view.
+- ✅ **"Camera or screen permission denied" false-positive** — `displaySurface` check tightened to reject only positive `"browser"`/`"window"`; outer catch surfaces real error details.
+- ✅ **Chunked incremental recording uploads** — 5-sec chunks + server-side concat.
+- ✅ **LiveTest race conditions** — sync refs + idempotent `POST /submit`.
 
 ## Known External Issue
 - Emergent LLM proxy's upstream OpenAI Whisper key returns `sk-proj-*** invalid`. Chat (GPT-4o, GPT-5.1) unaffected. Bypassed by browser Web Speech API as primary STT. Server-side Whisper behind `ENABLE_SERVER_WHISPER=1` env flag.

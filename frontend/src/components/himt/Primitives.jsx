@@ -1,5 +1,4 @@
-const HIMT_LOGO_URL =
-  "https://customer-assets.emergentagent.com/job_speak-assess-hub/artifacts/de1nva03_HIMT%20LOGO-PNG.png";
+const HIMT_LOGO_URL = "/himt-logo-256.png";
 
 export const Logo = ({ className = "", variant = "default" }) => {
   if (variant === "mark") {

@@ -842,17 +842,52 @@ function InvitesPanel({ testId, invites, onChange }) {
   const [loading, setLoading] = useState(false);
   const [assignedBatches, setAssignedBatches] = useState([]);
   const [selected, setSelected] = useState(new Set());
+  const [showAddBatches, setShowAddBatches] = useState(false);
+  const [newBatchesInput, setNewBatchesInput] = useState("");
+  const [savingBatches, setSavingBatches] = useState(false);
+
+  const reloadAssignedBatches = async () => {
+    if (!testId) return;
+    try {
+      const { data } = await adminApi().get(`/admin/tests/${testId}`);
+      setAssignedBatches(data.batches || []);
+    } catch (e) { /* noop */ }
+  };
 
   useEffect(() => {
     if (!testId) return;
-    (async () => {
-      try {
-        const { data } = await adminApi().get(`/admin/tests/${testId}`);
-        setAssignedBatches(data.batches || []);
-      } catch (e) {}
-    })();
+    reloadAssignedBatches();
     setSelected(new Set());
   }, [testId]);
+
+  /**
+   * Inline batch creation — so admins don't have to navigate back to the
+   * Tests tab + Edit + Save just to add a batch before issuing an invite.
+   * Merges the new labels into the existing `batches` array on the test.
+   */
+  const saveBatches = async () => {
+    const newLabels = newBatchesInput
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (newLabels.length === 0) {
+      toast.error("Enter at least one batch name");
+      return;
+    }
+    setSavingBatches(true);
+    try {
+      const merged = Array.from(new Set([...(assignedBatches || []), ...newLabels]));
+      await adminApi().patch(`/admin/tests/${testId}`, { batches: merged });
+      setAssignedBatches(merged);
+      setNewBatchesInput("");
+      setShowAddBatches(false);
+      toast.success(`Added ${newLabels.length} batch${newLabels.length === 1 ? "" : "es"} to this test`);
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Failed to save batches");
+    } finally {
+      setSavingBatches(false);
+    }
+  };
 
   const create = async () => {
     if (!email || !name) return toast.error("Name and email required");
@@ -925,36 +960,75 @@ function InvitesPanel({ testId, invites, onChange }) {
               <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="rounded-sm" data-testid="invite-email-input" />
             </div>
             <div>
-              <Label>Batch {assignedBatches.length > 0 ? "(required)" : "(optional)"}</Label>
+              <div className="flex items-center justify-between">
+                <Label>Batch {assignedBatches.length > 0 ? "(required)" : "(optional)"}</Label>
+                <button
+                  type="button"
+                  onClick={() => setShowAddBatches((v) => !v)}
+                  className="text-[10px] font-mono tracking-widest uppercase text-[#2563EB] hover:underline"
+                  data-testid="toggle-add-batches-btn"
+                >
+                  {showAddBatches ? "Cancel" : (assignedBatches.length === 0 ? "+ Add batches" : "+ Add more")}
+                </button>
+              </div>
+
               {assignedBatches.length > 0 ? (
-                <>
-                  <Select value={batch} onValueChange={setBatch}>
-                    <SelectTrigger className="rounded-sm font-mono" data-testid="invite-batch-select">
-                      <SelectValue placeholder="Pick a batch" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {assignedBatches.map((b) => (
-                        <SelectItem key={b} value={b}>{b}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-[10px] text-slate-500 mt-1.5 font-mono uppercase tracking-wider">
-                    Assigned to this test · {assignedBatches.length} {assignedBatches.length === 1 ? "batch" : "batches"}
-                  </p>
-                </>
+                <Select value={batch} onValueChange={setBatch}>
+                  <SelectTrigger className="rounded-sm font-mono" data-testid="invite-batch-select">
+                    <SelectValue placeholder="Pick a batch" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {assignedBatches.map((b) => (
+                      <SelectItem key={b} value={b}>{b}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               ) : (
-                <>
+                <Input
+                  value={batch}
+                  onChange={(e) => setBatch(e.target.value)}
+                  className="rounded-sm font-mono"
+                  placeholder="DNS-2026-A"
+                  data-testid="invite-batch-input"
+                />
+              )}
+
+              {assignedBatches.length > 0 ? (
+                <p className="text-[10px] text-slate-500 mt-1.5 font-mono uppercase tracking-wider">
+                  Assigned to this test · {assignedBatches.length} {assignedBatches.length === 1 ? "batch" : "batches"}
+                </p>
+              ) : (
+                <p className="text-[10px] text-slate-500 mt-1.5 font-mono uppercase tracking-wider">
+                  No batches assigned — any label accepted. Tap <b>+ Add batches</b> to restrict.
+                </p>
+              )}
+
+              {showAddBatches && (
+                <div className="mt-3 p-3 border border-slate-300 rounded-sm bg-slate-50" data-testid="add-batches-panel">
+                  <Label className="text-[11px]">New batch name(s) — comma or newline separated</Label>
                   <Input
-                    value={batch}
-                    onChange={(e) => setBatch(e.target.value)}
-                    className="rounded-sm font-mono"
-                    placeholder="DNS-2026-A"
-                    data-testid="invite-batch-input"
+                    value={newBatchesInput}
+                    onChange={(e) => setNewBatchesInput(e.target.value)}
+                    placeholder="DNS-2026-A, DNS-2026-B"
+                    className="rounded-sm font-mono mt-1"
+                    data-testid="new-batches-input"
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); saveBatches(); } }}
                   />
-                  <p className="text-[10px] text-slate-500 mt-1.5 font-mono uppercase tracking-wider">
-                    No batches assigned to this test — any label accepted. Edit the test to restrict.
-                  </p>
-                </>
+                  <div className="flex gap-2 mt-2">
+                    <Button
+                      type="button"
+                      onClick={saveBatches}
+                      disabled={savingBatches || !newBatchesInput.trim()}
+                      className="bg-[#0A2540] text-white rounded-sm text-xs px-4 py-2 h-8 disabled:opacity-50"
+                      data-testid="save-new-batches-btn"
+                    >
+                      {savingBatches ? "Saving…" : "Save to test"}
+                    </Button>
+                    <span className="text-[10px] text-slate-500 font-mono self-center">
+                      Merges into the test's assigned batches.
+                    </span>
+                  </div>
+                </div>
               )}
             </div>
             <Button onClick={create} disabled={loading} className="w-full bg-[#0A2540] text-white rounded-sm" data-testid="invite-create-btn">
