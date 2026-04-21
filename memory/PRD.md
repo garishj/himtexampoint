@@ -84,14 +84,20 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P3**: Move CORS middleware registration before `include_router` (style)
 
 ## Recently resolved (Feb 2026 iteration 10 — carryover fixes)
-- ✅ **HIMT logo as favicon / tab icon** (user screenshot): stored locally at `/public/himt-favicon.png` (64×64), `/public/himt-logo-256.png`, `/public/favicon.ico` (multi-size 16/32/48/64). Linked in `public/index.html` via `rel="icon"`, `rel="shortcut icon"`, `rel="apple-touch-icon"`. `Primitives.Logo` now points at the local `/himt-logo-256.png` (no more external CDN dependency).
-- ✅ **Inline batch creation on the Invites tab** (user: "where should I create the batch — without batch I'm not able to create the link"): added a `+ Add batches` toggle on the batch field. Opens an inline mini-form — comma-or-newline-separated batch names → `PATCH /admin/tests/{id}` with merged list → dropdown repopulates instantly. Admins no longer have to navigate back to the Tests tab + Edit + Save just to add a batch. Verified end-to-end via curl (PATCH merges, invite create with new batch succeeds).
-- ✅ **Test edit PATCH not saving** — `TestPatchIn` flipped to `extra="ignore"` so the frontend's `...test` spread (id, attempts_count, etc.) doesn't 422.
+- ✅ **"Test not found" stale-id regression — fixed forever** (user screenshot: admin tried to add a batch → got red "Test not found" toast):
+  - **Root cause**: `activeTestId` was set once to `tests[0].id` and never reconciled. If that test was later deleted (another session, bulk-delete, whatever), EVERY subsequent GET/PATCH on `/admin/tests/{stale-id}` 404'd — admin was stuck staring at red toasts.
+  - **Fix in `loadTests`**: functional setState reconciles the current selection against the server's list and auto-falls back to `tests[0].id` when the prior selection is gone.
+  - **Fix in the dashboard's dependent fetch useEffect**: 404 specifically → clear `activeTestId` + re-sync, instead of a generic "Failed to refresh".
+  - **Fix in `InvitesPanel`**: catches 404 on GET /tests/{id} and on PATCH save-batches → sets `testMissing=true` and invokes `onTestMissing` callback.
+  - **New amber banner**: tells the admin exactly what happened and points them at the Tests tab — no more dead-ends.
+- ✅ **HIMT favicon / tab icon** — local `himt-favicon.png` + `favicon.ico` + `Primitives.Logo` now sources from `/himt-logo-256.png`.
+- ✅ **Inline batch creation on the Invites tab** — `+ Add batches` toggle opens a mini-form that PATCHes merged batches into the test and re-populates the dropdown instantly.
+- ✅ **Test edit PATCH not saving** — `TestPatchIn` flipped to `extra="ignore"`.
 - ✅ **Tab title** — `<title>HIMT Oral Assessment</title>`.
-- ✅ **StudentGate neatly formatted** — tighter rhythm, smaller name heading, equal-height cards with iconography, responsive CTA strip.
-- ✅ **Production `ReferenceError: makeChunkUploader is not defined`** — re-added missing imports in LiveTest.jsx.
-- ✅ **Client-error telemetry** — new `POST /student/attempt/{id}/client-error` + global `window.onerror`/`unhandledrejection` hooks + red admin panel on grading view.
-- ✅ **"Camera or screen permission denied" false-positive** — `displaySurface` check tightened to reject only positive `"browser"`/`"window"`; outer catch surfaces real error details.
+- ✅ **StudentGate neatly formatted** — tighter rhythm, balanced cards, iconography.
+- ✅ **Production `ReferenceError: makeChunkUploader`** — re-added missing imports.
+- ✅ **Client-error telemetry** — `POST /client-error` + `window.onerror`/`unhandledrejection` hooks + red admin panel.
+- ✅ **"Camera or screen permission denied" false-positive** — `displaySurface` check tightened.
 - ✅ **Chunked incremental recording uploads** — 5-sec chunks + server-side concat.
 - ✅ **LiveTest race conditions** — sync refs + idempotent `POST /submit`.
 

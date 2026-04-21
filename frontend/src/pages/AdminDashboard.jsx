@@ -84,7 +84,15 @@ export default function AdminDashboard() {
     try {
       const { data } = await api.get("/admin/tests");
       setTests(data);
-      if (!activeTestId && data.length) setActiveTestId(data[0].id);
+      // Reconcile activeTestId against the server's current list. If the
+      // selected test was deleted from another session (or never saved), the
+      // stale id would 404 every PATCH/GET, producing the infamous "Test not
+      // found" toast when the user simply tried to add a batch. Always fall
+      // back to the first real test so the UI is never wedged.
+      setActiveTestId((prev) => {
+        if (prev && data.some((t) => t.id === prev)) return prev;
+        return data.length > 0 ? data[0].id : null;
+      });
     } catch (e) {
       toast.error("Failed to load tests");
     }
@@ -115,6 +123,14 @@ export default function AdminDashboard() {
         const t = tests.find((x) => x.id === activeTestId);
         setQuestions(new Array(t?.question_count_actual || 0));
       } catch (e) {
+        // If the selected test vanished (deleted elsewhere / stale id), drop
+        // the selection silently and re-sync the list. Prevents a cascade of
+        // red toasts on every tab switch.
+        if (e?.response?.status === 404) {
+          setActiveTestId(null);
+          loadTests();
+          return;
+        }
         toast.error("Failed to refresh test data");
       }
     })();
@@ -255,7 +271,7 @@ export default function AdminDashboard() {
             <InvitesPanel testId={activeTestId} invites={invites} onChange={async () => {
               const { data } = await adminApi().get(`/admin/tests/${activeTestId}/invites`);
               setInvites(data);
-            }} />
+            }} onTestMissing={() => { setActiveTestId(null); loadTests(); }} />
           </TabsContent>
           <TabsContent value="attempts">
             <AttemptsPanel
@@ -834,7 +850,7 @@ function BankSelectionEditor({ banks, selections, specificIds, onChange }) {
   );
 }
 
-function InvitesPanel({ testId, invites, onChange }) {
+function InvitesPanel({ testId, invites, onChange, onTestMissing }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [batch, setBatch] = useState("");
@@ -845,13 +861,24 @@ function InvitesPanel({ testId, invites, onChange }) {
   const [showAddBatches, setShowAddBatches] = useState(false);
   const [newBatchesInput, setNewBatchesInput] = useState("");
   const [savingBatches, setSavingBatches] = useState(false);
+  const [testMissing, setTestMissing] = useState(false);
 
   const reloadAssignedBatches = async () => {
     if (!testId) return;
     try {
       const { data } = await adminApi().get(`/admin/tests/${testId}`);
       setAssignedBatches(data.batches || []);
-    } catch (e) { /* noop */ }
+      setTestMissing(false);
+    } catch (e) {
+      if (e?.response?.status === 404) {
+        // The test the dashboard selected doesn't exist on the server anymore
+        // (deleted in another session, or the state was restored from a
+        // stale render). Tell the parent to clear the selection so nothing
+        // else breaks and inform the user without a scary red toast.
+        setTestMissing(true);
+        if (onTestMissing) onTestMissing();
+      }
+    }
   };
 
   useEffect(() => {
@@ -883,7 +910,15 @@ function InvitesPanel({ testId, invites, onChange }) {
       setShowAddBatches(false);
       toast.success(`Added ${newLabels.length} batch${newLabels.length === 1 ? "" : "es"} to this test`);
     } catch (e) {
-      toast.error(e?.response?.data?.detail || "Failed to save batches");
+      if (e?.response?.status === 404) {
+        // Stale selection — recover gracefully instead of leaving the admin
+        // staring at "Test not found" with no next action.
+        setTestMissing(true);
+        if (onTestMissing) onTestMissing();
+        toast.error("The selected test was deleted. Refreshing…");
+      } else {
+        toast.error(e?.response?.data?.detail || "Failed to save batches");
+      }
     } finally {
       setSavingBatches(false);
     }
@@ -947,6 +982,11 @@ function InvitesPanel({ testId, invites, onChange }) {
 
   return (
     <div className="mt-6 grid lg:grid-cols-3 gap-6">
+      {testMissing && (
+        <div className="lg:col-span-3 p-4 border border-amber-300 bg-amber-50 rounded-sm text-sm text-amber-900" data-testid="test-missing-banner">
+          <b>The selected test no longer exists.</b> It may have been deleted in another session. Please pick another test from the <i>Tests</i> tab.
+        </div>
+      )}
       <div className="lg:col-span-1 space-y-4">
         <div className="bg-white border border-slate-200 rounded-sm p-6 h-fit">
           <Overline>Create one-time link</Overline>
