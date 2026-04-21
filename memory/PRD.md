@@ -85,6 +85,12 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 
 ## Recently resolved (Feb 2026 iteration 10 — carryover fixes)
 - ✅ **True PATCH semantics on `/admin/tests/{id}`**: new `TestPatchIn` model with every field `Optional`; handler uses `exclude_unset=True`. Partial PATCH no longer clobbers `proctoring_config` or any unspecified field. 96/96 tests green.
+- ✅ **LiveTest race conditions fixed** (user-reported: "timers showing irregular values, questions repeating by itself, unable to submit"):
+  - Added synchronous `phaseRef` mutation at the start of `beginRecordingAnswer`/`finishAnswer`/`finalize` so concurrent callers bail on the first atomic write (React state is async; `phaseRef` is now authoritative).
+  - Added `qIndexRef` — `finishAnswer` advances via the ref, not stale React state, so double-fires can no longer advance twice or re-ask the same question.
+  - Added `finishingRef` + `finalizingRef` guards to prevent reentrancy.
+  - Moved the level-poller interval into `lvlTimerRef` so `resetPerQuestionState()` always tears it down — previously leaked across questions.
+  - Backend `POST /student/attempt/{id}/submit` is now idempotent: returns the existing doc if status is already `grading`/`submitted`/`graded`, preventing duplicate background grading on retried network calls. Verified via curl.
 
 ## Known External Issue
 - Emergent LLM proxy's upstream OpenAI Whisper key returns `sk-proj-*** invalid`. Chat (GPT-4o, GPT-5.1) unaffected. Bypassed by browser Web Speech API as primary STT. Server-side Whisper behind `ENABLE_SERVER_WHISPER=1` env flag.

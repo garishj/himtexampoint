@@ -391,6 +391,12 @@ async def submit_attempt(
     if not a:
         raise HTTPException(404, "Attempt not found")
 
+    # Idempotency — if already submitted/grading/graded, return current doc
+    # and DO NOT kick off grading again. Prevents duplicate background grades
+    # when the frontend retries on a flaky network.
+    if a.get("status") in ("grading", "submitted", "graded"):
+        return await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+
     await db.attempts.update_one(
         {"id": attempt_id},
         {"$set": {"status": "grading", "submitted_at": now_iso()}},

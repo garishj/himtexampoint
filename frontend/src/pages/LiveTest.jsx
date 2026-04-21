@@ -42,12 +42,30 @@ export default function LiveTest() {
   const vadRef = useRef(null);
   const ttrTimerRef = useRef(null);
   const ansTimerRef = useRef(null);
+  const lvlTimerRef = useRef(null); // level-poller interval — kept in a ref so
+                                     // it is always cleanable across transitions.
   const answerStartRef = useRef(0);
   const currentAnswerRecorderStreamRef = useRef(null);
   const gazeTimerRef = useRef(null);
   const afpStateRef = useRef({ quietSince: null });
   const recognitionRef = useRef(null);
   const transcriptRef = useRef("");
+
+  // --- Atomic state refs (updated SYNCHRONOUSLY before React state) -----
+  // React's setState is async, so guarding concurrent transitions with
+  // `phaseRef.current !== "listening"` wasn't enough: VAD.onActive + the TTR
+  // interval could both fire beginRecordingAnswer() in the same tick, both
+  // see `phase === "listening"` (phaseRef is only updated via a post-render
+  // useEffect) and both start recorders. Same for finishAnswer → duplicated
+  // transitions led to timers running twice (irregular countdowns),
+  // questions repeating, and doubled finalize() calls breaking submission.
+  //
+  // These refs are mutated synchronously at the START of every transition
+  // so a second concurrent call bails out immediately.
+  const phaseRef = useRef("loading");
+  const qIndexRef = useRef(0);
+  const finishingRef = useRef(false);
+  const finalizingRef = useRef(false);
 
   // Proctoring config — true by default if not specified
   const pc = test?.proctoring_config || {};
@@ -286,8 +304,31 @@ export default function LiveTest() {
     }, 1500);
   };
 
+  // Clear ALL per-question timers + VAD + recorders. Called at the start of
+  // every startQuestion so stale timers from a previous question (possibly
+  // not cleaned because control left their closure early) can't leak into
+  // the next one — that leak was the root cause of "irregular countdowns".
+  const resetPerQuestionState = () => {
+    if (ttrTimerRef.current) { clearInterval(ttrTimerRef.current); ttrTimerRef.current = null; }
+    if (ansTimerRef.current) { clearInterval(ansTimerRef.current); ansTimerRef.current = null; }
+    if (lvlTimerRef.current) { clearInterval(lvlTimerRef.current); lvlTimerRef.current = null; }
+    try { vadRef.current?.stop(); } catch (e) { /* noop */ }
+    vadRef.current = null;
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop(); } catch (e) { /* noop */ }
+      recognitionRef.current = null;
+    }
+  };
+
   const startQuestion = (idx) => {
     if (idx >= questions.length) return finalize();
+    // Advance the atomic index SYNCHRONOUSLY first so any in-flight
+    // finishAnswer can't race us into re-entering the same question.
+    qIndexRef.current = idx;
+    phaseRef.current = "listening";
+
+    resetPerQuestionState();
+
     setQIndex(idx);
     setPhase("listening");
     setTtrLeft(test.ttr_seconds);
@@ -310,18 +351,17 @@ export default function LiveTest() {
     vad.start();
     vadRef.current = vad;
 
-    // Level poller (UI) + Audio fingerprinting heuristic
-    const lvlTick = setInterval(() => {
+    // Level poller (UI) + Audio fingerprinting heuristic — stored in a ref
+    // so resetPerQuestionState() can always tear it down on the next
+    // question, even if the TTR interval's clearInterval(lvlTick) path
+    // didn't execute (e.g. VAD.onActive fired first and bypassed it).
+    lvlTimerRef.current = setInterval(() => {
       if (vadRef.current) {
         const lvl = vadRef.current.level || 0;
         const active = vadRef.current.active || false;
         setVadLevel(lvl);
         setVadActive(active);
 
-        // Audio fingerprinting — detect secondary voice / whispers.
-        // Heuristic: a faint but sustained audio level (between 0.010 and 0.022)
-        // during the listening phase (primary speaker hasn't started yet)
-        // suggests a nearby voice feeding the candidate an answer.
         if (on("audio_fingerprinting") && phaseRef.current === "listening") {
           if (lvl > 0.010 && lvl < 0.022) {
             if (!afpStateRef.current.quietSince) afpStateRef.current.quietSince = Date.now();
@@ -341,23 +381,21 @@ export default function LiveTest() {
     ttrTimerRef.current = setInterval(() => {
       left -= 1;
       setTtrLeft(left);
-      // Check if VAD triggered
       if (vadRef.current?.active && phaseRef.current === "listening") {
-        clearInterval(ttrTimerRef.current);
-        clearInterval(lvlTick);
         beginRecordingAnswer();
         return;
       }
       if (left <= 0) {
-        clearInterval(ttrTimerRef.current);
-        clearInterval(lvlTick);
+        if (ttrTimerRef.current) { clearInterval(ttrTimerRef.current); ttrTimerRef.current = null; }
         skipQuestion("No voice detected within TTR");
       }
     }, 1000);
   };
 
-  // Keep phase in ref for handlers inside closures
-  const phaseRef = useRef(phase);
+  // Keep phaseRef synced with React state for any consumers that read it
+  // AFTER we've already handed control back to React (e.g. gaze detector).
+  // Transition-critical code mutates phaseRef.current synchronously BEFORE
+  // calling setPhase — see beginRecordingAnswer / finishAnswer below.
   useEffect(() => { phaseRef.current = phase; }, [phase]);
 
   // Attach webcam stream to the mini-preview <video> element whenever both
@@ -378,8 +416,13 @@ export default function LiveTest() {
   }, [phase]);
 
   const beginRecordingAnswer = () => {
+    // Synchronous guard: flip phaseRef BEFORE any async work so a second
+    // concurrent call (e.g. VAD.onActive + TTR interval tick in the same
+    // frame) bails out immediately. React's phase state may still be
+    // "listening" until the next render, but phaseRef is authoritative.
     if (phaseRef.current !== "listening") return;
-    clearInterval(ttrTimerRef.current);
+    phaseRef.current = "recording";
+    if (ttrTimerRef.current) { clearInterval(ttrTimerRef.current); ttrTimerRef.current = null; }
     setPhase("recording");
 
     // New recorder for answer audio only
@@ -449,9 +492,19 @@ export default function LiveTest() {
   };
 
   const finishAnswer = async (skipped = false) => {
-    clearInterval(ansTimerRef.current);
-    clearInterval(ttrTimerRef.current);
-    vadRef.current?.stop();
+    // Synchronous guard — a second concurrent call (e.g. ansTimer hitting 0
+    // the same frame the candidate tapped Finish Answer, or two rapid
+    // finishAnswer calls from earlier double-fires) must be a no-op. Without
+    // this, qIndex advanced twice → questions appeared to repeat / skip, and
+    // on the last question finalize() ran twice and broke submission.
+    if (finishingRef.current) return;
+    finishingRef.current = true;
+    phaseRef.current = "saving";
+
+    if (ansTimerRef.current) { clearInterval(ansTimerRef.current); ansTimerRef.current = null; }
+    if (ttrTimerRef.current) { clearInterval(ttrTimerRef.current); ttrTimerRef.current = null; }
+    if (lvlTimerRef.current) { clearInterval(lvlTimerRef.current); lvlTimerRef.current = null; }
+    try { vadRef.current?.stop(); } catch (e) { /* noop */ }
 
     // Stop browser STT and capture final transcript
     let clientTranscript = "";
@@ -462,7 +515,10 @@ export default function LiveTest() {
     }
 
     setPhase("saving");
-    const question = questions[qIndex];
+    // Read question via the atomic qIndexRef — not React state — so a stale
+    // render doesn't hand us the WRONG question after multiple transitions.
+    const currentIdx = qIndexRef.current;
+    const question = questions[currentIdx];
     const duration = (Date.now() - (answerStartRef.current || Date.now())) / 1000;
 
     let blob = null;
@@ -487,8 +543,11 @@ export default function LiveTest() {
       toast.error("Failed to save answer (continuing)");
     }
 
-    // Next question
-    const next = qIndex + 1;
+    // Atomically advance to the next question. Release the guard right
+    // before handing control off so a retry on a transient error can still
+    // finish this answer (but a duplicate fire of the SAME answer cannot).
+    const next = currentIdx + 1;
+    finishingRef.current = false;
     if (next >= questions.length) finalize();
     else startQuestion(next);
   };
@@ -499,8 +558,15 @@ export default function LiveTest() {
   };
 
   const finalize = async () => {
+    // Guard against concurrent finalize() calls — double-fires of finishAnswer
+    // on the last question used to land here twice, stopping the session
+    // recorder the second time yielded null, and the UI was stranded in
+    // submit_failed with no recoverable state.
+    if (finalizingRef.current) return;
+    finalizingRef.current = true;
     setSubmitting(true);
     setPhase("saving");
+    phaseRef.current = "saving";
     const uploadWithRetry = async (blob, kind, label) => {
       if (!blob || blob.size === 0) return { ok: false, skipped: true };
       let lastErr = null;
@@ -577,12 +643,18 @@ export default function LiveTest() {
         { id: "submit", duration: 12000 },
       );
       setPhase("submit_failed");
+      phaseRef.current = "submit_failed";
+      // Release the finalize guard so the Retry button can re-enter.
+      finalizingRef.current = false;
     } finally { setSubmitting(false); }
   };
 
   // Retry entry point shown in the "submit_failed" UI below.
   const retrySubmit = async () => {
+    if (finalizingRef.current) return;
+    finalizingRef.current = true;
     setPhase("saving");
+    phaseRef.current = "saving";
     try {
       toast.loading("Retrying submission…", { id: "submit" });
       await api.post(`/student/attempt/${attempt.id}/submit`);
@@ -595,6 +667,8 @@ export default function LiveTest() {
     } catch (e) {
       toast.error("Still failing. Please check your internet connection and try once more.", { id: "submit", duration: 10000 });
       setPhase("submit_failed");
+      phaseRef.current = "submit_failed";
+      finalizingRef.current = false;
     }
   };
 
