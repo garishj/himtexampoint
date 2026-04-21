@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { studentApi } from "../lib/api";
-import { getCamMicStream, getScreenStream, pickMime, ChunkedRecorder, VAD, stopAllTracks, createWatermarkedScreenStream } from "../lib/media";
+import { getCamMicStream, getScreenStream, pickMime, ChunkedRecorder, VAD, stopAllTracks, createWatermarkedScreenStream, makeChunkUploader } from "../lib/media";
 import {
   getSessionCamStream,
   setSessionCamStream,
@@ -9,6 +9,7 @@ import {
   startSessionWebcamRecording,
   stopSessionWebcamRecording,
   releaseSessionMedia,
+  getSessionWebcamChunkUploader,
 } from "../lib/sessionMedia";
 import { Button } from "../components/ui/button";
 import { Progress } from "../components/ui/progress";
@@ -106,8 +107,50 @@ export default function LiveTest() {
       if (attempt) {
         await studentApi(token).post(`/student/attempt/${attempt.id}/proctoring-event`, { type, severity, details });
       }
-    } catch (e) {}
+    } catch (e) { /* noop */ }
   }, [attempt, token]);
+
+  // Fire-and-forget error reporter. Any startup / MediaRecorder failure sends
+  // a full {phase, name, message, stack, browser_info} payload to the server
+  // so an invigilator can see the REAL browser + error directly in the admin
+  // grading view, instead of asking candidates for screenshots.
+  const reportClientError = useCallback((phase, err) => {
+    try {
+      if (!attempt) return;
+      const payload = {
+        phase: String(phase || "unknown"),
+        name: String(err?.name || "Error"),
+        message: String(err?.message || err || ""),
+        stack: String(err?.stack || "").slice(0, 4000),
+        user_agent: typeof navigator !== "undefined" ? navigator.userAgent : "",
+        browser_info: typeof navigator !== "undefined" ? {
+          language: navigator.language,
+          platform: navigator.platform,
+          cookieEnabled: navigator.cookieEnabled,
+          onLine: navigator.onLine,
+          hwConcurrency: navigator.hardwareConcurrency,
+          displaySurface: err?.surface || null,
+          url: typeof location !== "undefined" ? location.href : null,
+        } : {},
+      };
+      studentApi(token).post(`/student/attempt/${attempt.id}/client-error`, payload).catch(() => {});
+    } catch (e) { /* never throw from the reporter itself */ }
+  }, [attempt, token]);
+
+  // Catch-all: any unhandled JS error or rejection anywhere in LiveTest gets
+  // auto-reported — turns "my test wouldn't start" tickets into diagnosable
+  // records in a single place.
+  useEffect(() => {
+    if (!attempt) return undefined;
+    const onError = (ev) => reportClientError("window.onerror", ev?.error || { message: ev?.message, name: "WindowError" });
+    const onRej = (ev) => reportClientError("unhandledrejection", ev?.reason || { message: "unhandled rejection" });
+    window.addEventListener("error", onError);
+    window.addEventListener("unhandledrejection", onRej);
+    return () => {
+      window.removeEventListener("error", onError);
+      window.removeEventListener("unhandledrejection", onRej);
+    };
+  }, [attempt, reportClientError]);
 
   // Lockdown: fullscreen, visibility, blur listeners — gated per proctoring_config
   useEffect(() => {
@@ -257,6 +300,7 @@ export default function LiveTest() {
           screenRecorderRef.current = scrRec;
         } catch (e) {
           console.error("[startCapturing] screen pipeline failed:", e);
+          reportClientError("screen-pipeline", e);
           cleanupAfterScreen();
           const detail = e?.message ? ` (${e.name || "Error"}: ${e.message})` : "";
           toast.error(`Could not start the screen recorder${detail}. Please refresh and try again.`, { duration: 12000 });

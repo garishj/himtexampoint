@@ -222,6 +222,40 @@ export default function AdminAttemptGrade() {
           </div>
         )}
 
+        {/* Client-side error telemetry — shown ONLY when the candidate's
+            browser reported a startup / media failure. Lets the invigilator
+            pinpoint why a test didn't begin without chasing screenshots. */}
+        {Array.isArray(attempt.client_errors) && attempt.client_errors.length > 0 && (
+          <div className="bg-red-50 border border-red-200 rounded-sm p-5 mb-6" data-testid="client-errors-panel">
+            <div className="flex items-center gap-2 text-red-800 font-bold text-sm tracking-[0.2em] uppercase font-mono mb-3">
+              <RecordingDot /> Candidate reported {attempt.client_errors.length} startup error{attempt.client_errors.length > 1 ? "s" : ""}
+            </div>
+            <div className="space-y-2">
+              {attempt.client_errors.slice(-10).reverse().map((err, i) => (
+                <div key={err.id || i} className="bg-white border border-red-200 rounded-sm p-3 text-xs font-mono" data-testid={`client-error-${i}`}>
+                  <div className="flex justify-between items-start gap-2">
+                    <span className="font-bold text-red-900">{err.phase}</span>
+                    <span className="text-slate-500">{fmtISTTime(err.at)}</span>
+                  </div>
+                  <div className="mt-1 text-slate-800"><b>{err.name || "Error"}:</b> {err.message || "(no message)"}</div>
+                  {err.user_agent && (
+                    <div className="mt-1 text-slate-500 truncate" title={err.user_agent}>UA: {err.user_agent}</div>
+                  )}
+                  {err.browser_info?.displaySurface && (
+                    <div className="mt-1 text-slate-500">displaySurface: <code>{String(err.browser_info.displaySurface)}</code></div>
+                  )}
+                  {err.stack && (
+                    <details className="mt-1">
+                      <summary className="cursor-pointer text-slate-500 hover:text-slate-800">stack trace</summary>
+                      <pre className="mt-1 text-[10px] whitespace-pre-wrap text-slate-600 max-h-40 overflow-y-auto">{err.stack}</pre>
+                    </details>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Split-screen: Answers + Grading */}
         <div className="space-y-5">
           {(attempt.answers || []).map((ans, i) => (

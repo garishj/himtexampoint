@@ -152,6 +152,7 @@ async def start_attempt(student=Depends(require_student)):
         "env_scan_video_path": None,
         "webcam_recording_chunks": [],
         "screen_recording_chunks": [],
+        "client_errors": [],
         "proctoring_flags": [],
         "ai_total_score": None,
         "human_total_score": None,
@@ -355,6 +356,41 @@ async def submit_answer(
         )
 
     return ans_doc
+
+
+@router.post("/student/attempt/{attempt_id}/client-error")
+async def report_client_error(
+    attempt_id: str,
+    body: dict,
+    request: Request,
+    student=Depends(require_student),
+):
+    """Persist a client-side error (e.g. MediaRecorder init failure, screen
+    pipeline crash) so the admin can see the REAL browser/error name/message
+    in the grading view instead of chasing screenshots. Auth-gated by the
+    student's invite JWT so we don't accept anonymous noise.
+
+    Body: { phase, name, message, stack?, user_agent?, browser_info? }
+    """
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+
+    fwd = request.headers.get("x-forwarded-for") or ""
+    ip = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "")
+    entry = {
+        "id": str(uuid.uuid4()),
+        "phase": str(body.get("phase") or "unknown")[:64],
+        "name": str(body.get("name") or "")[:200],
+        "message": str(body.get("message") or "")[:2000],
+        "stack": str(body.get("stack") or "")[:4000],
+        "user_agent": str(body.get("user_agent") or request.headers.get("user-agent") or "")[:500],
+        "browser_info": body.get("browser_info") or {},
+        "ip": ip,
+        "at": now_iso(),
+    }
+    await db.attempts.update_one({"id": attempt_id}, {"$push": {"client_errors": entry}})
+    return {"ok": True, "id": entry["id"]}
 
 
 @router.post("/student/attempt/{attempt_id}/recording")

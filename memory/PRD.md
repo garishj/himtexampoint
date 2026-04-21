@@ -84,11 +84,21 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P3**: Move CORS middleware registration before `include_router` (style)
 
 ## Recently resolved (Feb 2026 iteration 10 — carryover fixes)
-- ✅ **"Camera or screen permission denied — cannot start test" false-positive fixed** (user-reported via screenshot — screen WAS being shared but a generic catch-all threw): 
-  - **Primary cause**: `getScreenStream` rejected any `displaySurface` value that wasn't exactly `"monitor"`. Some Chromium builds and Firefox return `undefined` or `"screen"` even for genuine full-monitor shares, locking candidates out. Changed rule to reject ONLY when positively `"browser"` or `"window"`.
-  - **Secondary cause**: any exception thrown AFTER screen permission was granted (watermark init, MediaRecorder init, etc.) hit a generic catch that showed a misleading "permission denied" message AND leaked the screen share. Split the inner screen pipeline into its own guarded block that cleans up (`stopAllTracks` + exit fullscreen) on failure, plus added `scrRec.recorder.onerror` handler to surface MediaRecorder errors and a proper `console.error(e)` in the outer catch. The user-facing toast now includes the real `error.name` + message.
-  - **New `NotReadableError` branch**: tells candidates their webcam is already in use by Zoom/Teams/etc. before they blame the exam.
-- ✅ **Chunked incremental recording uploads**: `ChunkedRecorder` flushes every 5s via `onChunk`; `makeChunkUploader` serially POSTs each chunk to `POST /student/attempt/{id}/recording-chunk`; at submit, `finalize()` drains and calls `POST /recording-finalize` which concatenates all chunks server-side into the final `.webm`. 9 new tests in `test_chunked_recording.py`. Covered by 105/105 backend regression.
+- ✅ **`ReferenceError: makeChunkUploader is not defined` on production** (user screenshot):
+  - **Cause**: a prior search-replace on LiveTest.jsx's import block didn't actually persist, so `makeChunkUploader` and `getSessionWebcamChunkUploader` were referenced without being imported. Preview worked (hot-reloaded state was stale), but the production build saw the raw file and exploded at `startCapturing`.
+  - **Fix**: re-applied the import block; lint clean; 109/109 backend regression.
+- ✅ **Client-error telemetry** (new `POST /api/student/attempt/{id}/client-error`):
+  - Auth-gated by the student's invite JWT, 404 on cross-student.
+  - Fields server-side truncated (phase 64 / name 200 / message 2000 / stack 4000 / UA 500) — no Mongo-bomb surface.
+  - Attempt now initialised with `client_errors: []`.
+  - LiveTest wires into the existing catch blocks (`startCapturing`, `screen-pipeline`) AND registers global `window.onerror` + `unhandledrejection` listeners — any unhandled exception during the exam auto-reports.
+  - Payload includes `name`, `message`, `stack`, `user_agent`, `browser_info.{language, platform, displaySurface, onLine, hwConcurrency, url}`.
+  - Admin Attempt Grade renders a red panel (`data-testid="client-errors-panel"`) with the last 10 errors, newest first, with an expandable stack trace. No more chasing screenshots.
+  - Covered by 4 new tests in `backend/tests/test_client_error_telemetry.py`.
+- ✅ **"Camera or screen permission denied" false-positive**:
+  - `getScreenStream` now only rejects on POSITIVE evidence (`displaySurface === "browser"` or `"window"`). Chromium/Firefox builds that return `undefined` or `"screen"` no longer lock out real monitor shares.
+  - The outer catch now `console.error`s the full error + shows the real `name: message` in the toast + cleans up the orphaned screen share + exits fullscreen. New `NotReadableError` branch points at Zoom/Teams clashes.
+- ✅ **Chunked incremental recording uploads** (`ChunkedRecorder.onChunk` + `makeChunkUploader` + `POST /recording-chunk` + `POST /recording-finalize`) — loses at most 5s on abrupt tab close.
 - ✅ **True PATCH semantics on `/admin/tests/{id}`** via `TestPatchIn` + `exclude_unset=True`.
 - ✅ **LiveTest race conditions fixed** (countdowns, question repetition, submission) — synchronous `phaseRef`/`qIndexRef`/reentrancy guards + idempotent `POST /submit`.
 
