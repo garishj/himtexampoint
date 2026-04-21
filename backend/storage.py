@@ -6,7 +6,10 @@ from typing import Tuple
 
 logger = logging.getLogger(__name__)
 
-STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
+STORAGE_URL = os.environ.get(
+    "STORAGE_URL",
+    "https://integrations.emergentagent.com/objstore/api/v1/storage",
+)
 _storage_key: str | None = None
 
 
