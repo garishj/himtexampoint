@@ -64,19 +64,30 @@ export function pickMime(prefVideo = true) {
 }
 
 export class ChunkedRecorder {
-  constructor(stream, mime) {
+  constructor(stream, mime, { onChunk, timesliceMs = 5000 } = {}) {
     this.stream = stream;
     this.mime = mime || "";
     this.chunks = [];
     this.recorder = null;
+    this.onChunk = onChunk || null; // fired as each timeslice chunk arrives
+    this.timesliceMs = timesliceMs;
   }
   start() {
     const opts = this.mime ? { mimeType: this.mime } : undefined;
     this.recorder = new MediaRecorder(this.stream, opts);
     this.recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) this.chunks.push(e.data);
+      if (e.data && e.data.size > 0) {
+        this.chunks.push(e.data);
+        if (this.onChunk) {
+          // Fire-and-forget — the uploader deals with errors + retries.
+          try { this.onChunk(e.data); } catch (err) { /* noop */ }
+        }
+      }
     };
-    this.recorder.start(1000);
+    // 5-second timeslice → each MediaRecorder chunk is independently
+    // uploadable, so a dropped connection loses at most ~5s of recording
+    // instead of the entire session.
+    this.recorder.start(this.timesliceMs);
   }
   async stop() {
     return new Promise((resolve) => {
@@ -89,6 +100,71 @@ export class ChunkedRecorder {
       else resolve(new Blob(this.chunks, { type: this.mime || "video/webm" }));
     });
   }
+}
+
+/**
+ * Serial chunk uploader. Each webcam/screen MediaRecorder chunk is pushed
+ * onto an internal queue and POSTed one at a time to /recording-chunk with
+ * an auto-incrementing index. If the network is slow we backpressure (chunks
+ * queue up) instead of racing uploads, which would corrupt chunk ordering.
+ *
+ *   const uploader = makeChunkUploader({ api, attemptId, kind: "webcam" });
+ *   recorder = new ChunkedRecorder(stream, mime, { onChunk: uploader.push });
+ *   recorder.start();
+ *   // ... later
+ *   await uploader.drain();
+ *   await api.post(`/student/attempt/${attemptId}/recording-finalize`,
+ *                  new URLSearchParams({ kind: "webcam" }));
+ */
+export function makeChunkUploader({ api, attemptId, kind }) {
+  let nextIdx = 0;
+  let queue = [];
+  let active = false;
+
+  const flush = async () => {
+    if (active) return;
+    active = true;
+    while (queue.length > 0) {
+      const { blob, idx } = queue.shift();
+      try {
+        const fd = new FormData();
+        fd.append("kind", kind);
+        fd.append("idx", String(idx));
+        fd.append("file", new File([blob], `chunk-${idx}.webm`, { type: blob.type || "video/webm" }));
+        // 2× internal retry with backoff — outer drain() still waits for us.
+        let lastErr = null;
+        for (let i = 1; i <= 2; i++) {
+          try {
+            await api.post(`/student/attempt/${attemptId}/recording-chunk`, fd);
+            lastErr = null;
+            break;
+          } catch (e) {
+            lastErr = e;
+            if (i < 2) await new Promise((r) => setTimeout(r, 800 * i));
+          }
+        }
+        if (lastErr) console.warn(`[chunk-upload] ${kind} chunk ${idx} failed`, lastErr);
+      } catch (e) {
+        console.warn(`[chunk-upload] ${kind} chunk dispatch error`, e);
+      }
+    }
+    active = false;
+  };
+
+  return {
+    push(blob) {
+      queue.push({ blob, idx: nextIdx++ });
+      // Fire a drain but don't await — MediaRecorder callback must return fast.
+      flush();
+    },
+    async drain() {
+      // Wait until queue is empty AND no in-flight upload.
+      while (queue.length > 0 || active) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    },
+    get pending() { return queue.length; },
+  };
 }
 
 // Voice Activity Detector using Web Audio API.

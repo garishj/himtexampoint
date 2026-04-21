@@ -100,10 +100,11 @@ export default function EnvironmentCheck() {
       setSessionCamStream(s);
       // Start session-long webcam recording the moment the candidate grants
       // permission — covers the entire pre-flight + live test + submit window.
-      // Only start if the current test has webcam recording enabled.
+      // Chunks are uploaded every ~5s to /recording-chunk so a tab crash or
+      // network drop loses at most a few seconds, not the entire session.
       if ((test?.proctoring_config || {}).webcam_recording !== false) {
         try {
-          startSessionWebcamRecording();
+          startSessionWebcamRecording({ api, attemptId: attempt?.id });
         } catch (e) { /* noop */ }
       }
       // The useEffect above binds the stream to BOTH preview video elements

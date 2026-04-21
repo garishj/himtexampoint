@@ -9,11 +9,12 @@
 // stop and restart the recorder. A plain module variable is the simplest,
 // safest bridge between `EnvironmentCheck` and `LiveTest`.
 
-import { ChunkedRecorder, pickMime, stopAllTracks } from "./media";
+import { ChunkedRecorder, pickMime, stopAllTracks, makeChunkUploader } from "./media";
 
 let _camStream = null;
 let _webcamRecorder = null;
 let _recorderStarted = false;
+let _webcamChunkUploader = null;
 
 export function setSessionCamStream(stream) {
   _camStream = stream;
@@ -23,14 +24,28 @@ export function getSessionCamStream() {
   return _camStream;
 }
 
+export function getSessionWebcamChunkUploader() {
+  return _webcamChunkUploader;
+}
+
 /**
  * Starts a webcam (video + audio) recorder on the already-granted session
- * stream. Idempotent — calling it twice returns the same recorder.
+ * stream AND a serial chunk-uploader that POSTs each MediaRecorder timeslice
+ * to `/api/student/attempt/{attemptId}/recording-chunk` as it arrives.
+ *
+ * If `api` / `attemptId` are provided, every chunk is uploaded immediately —
+ * so a browser crash or network drop loses at most the last in-flight chunk
+ * instead of the entire session. Idempotent.
  */
-export function startSessionWebcamRecording() {
+export function startSessionWebcamRecording({ api, attemptId } = {}) {
   if (_recorderStarted && _webcamRecorder) return _webcamRecorder;
   if (!_camStream) return null;
-  _webcamRecorder = new ChunkedRecorder(_camStream, pickMime(true));
+
+  if (api && attemptId && !_webcamChunkUploader) {
+    _webcamChunkUploader = makeChunkUploader({ api, attemptId, kind: "webcam" });
+  }
+  const onChunk = _webcamChunkUploader ? (blob) => _webcamChunkUploader.push(blob) : undefined;
+  _webcamRecorder = new ChunkedRecorder(_camStream, pickMime(true), { onChunk });
   _webcamRecorder.start();
   _recorderStarted = true;
   return _webcamRecorder;
@@ -63,4 +78,5 @@ export function releaseSessionMedia() {
   _camStream = null;
   _webcamRecorder = null;
   _recorderStarted = false;
+  _webcamChunkUploader = null;
 }

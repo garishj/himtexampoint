@@ -150,6 +150,8 @@ async def start_attempt(student=Depends(require_student)):
         "webcam_recording_path": None,
         "screen_recording_path": None,
         "env_scan_video_path": None,
+        "webcam_recording_chunks": [],
+        "screen_recording_chunks": [],
         "proctoring_flags": [],
         "ai_total_score": None,
         "human_total_score": None,
@@ -362,6 +364,8 @@ async def upload_main_recording(
     file: UploadFile = File(...),
     student=Depends(require_student),
 ):
+    """Monolithic upload — used by legacy path OR as a final fallback when
+    chunked upload wasn't used. Prefer /recording-chunk for resilience."""
     a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
     if not a:
         raise HTTPException(404, "Attempt not found")
@@ -369,6 +373,89 @@ async def upload_main_recording(
     field = "webcam_recording_path" if kind == "webcam" else "screen_recording_path"
     await db.attempts.update_one({"id": attempt_id}, {"$set": {field: rec["storage_path"]}})
     return rec
+
+
+@router.post("/student/attempt/{attempt_id}/recording-chunk")
+async def upload_recording_chunk(
+    attempt_id: str,
+    kind: str = Form(...),        # 'webcam' or 'screen'
+    idx: int = Form(...),         # 0-based chunk index (must be strictly increasing per kind)
+    file: UploadFile = File(...),
+    student=Depends(require_student),
+):
+    """Incremental chunk upload. Called every few seconds while the session
+    is still recording, so if the browser crashes or network drops we still
+    have everything captured up to the last chunk. At submit time, the client
+    calls /recording-finalize to concatenate all chunks into the final file.
+    """
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+    if kind not in ("webcam", "screen"):
+        raise HTTPException(400, "kind must be webcam or screen")
+
+    rec = await save_upload(file, f"recordings-{kind}-chunks", attempt_id)
+    chunks_field = f"{kind}_recording_chunks"
+    entry = {"idx": int(idx), "storage_path": rec["storage_path"], "size": rec["size"], "at": now_iso()}
+    await db.attempts.update_one({"id": attempt_id}, {"$push": {chunks_field: entry}})
+    return {"ok": True, "idx": idx, "size": rec["size"]}
+
+
+@router.post("/student/attempt/{attempt_id}/recording-finalize")
+async def finalize_recording(
+    attempt_id: str,
+    kind: str = Form(...),
+    student=Depends(require_student),
+):
+    """Concatenate all uploaded chunks for `kind` into a single WebM file
+    and point `{kind}_recording_path` at it. Safe to call even if 0 chunks
+    arrived (just returns ok=false). Idempotent — re-running overwrites."""
+    a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]}, {"_id": 0})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+    if kind not in ("webcam", "screen"):
+        raise HTTPException(400, "kind must be webcam or screen")
+
+    chunks = sorted(a.get(f"{kind}_recording_chunks") or [], key=lambda c: int(c.get("idx", 0)))
+    if not chunks:
+        return {"ok": False, "reason": "no chunks"}
+
+    # Concatenate bytes. MediaRecorder chunks from timeslice-d start() are
+    # byte-concat-safe: only the first chunk contains the WebM header, the
+    # rest are appended cluster data. This is the standard pattern Chrome
+    # uses for MediaRecorder output.
+    import uuid as _uuid
+    from core import APP_NAME as _APP_NAME, put_object as _put, get_object as _get
+    buf = bytearray()
+    for c in chunks:
+        try:
+            data, _ct = _get(c["storage_path"])
+            buf.extend(data)
+        except Exception as e:
+            logger.error(f"Chunk {c.get('idx')} fetch failed for {attempt_id}: {e}")
+            continue
+
+    if not buf:
+        return {"ok": False, "reason": "all chunks empty"}
+
+    fid = str(_uuid.uuid4())
+    final_path = f"{_APP_NAME}/recordings-{kind}/{attempt_id}/{fid}.webm"
+    _put(final_path, bytes(buf), "video/webm")
+
+    # Register in files table so /api/files/{path} auth lookup works.
+    await db.files.insert_one({
+        "id": fid,
+        "storage_path": final_path,
+        "original_filename": f"{kind}.webm",
+        "content_type": "video/webm",
+        "size": len(buf),
+        "attempt_id": attempt_id,
+        "is_deleted": False,
+        "created_at": now_iso(),
+    })
+    field = f"{kind}_recording_path"
+    await db.attempts.update_one({"id": attempt_id}, {"$set": {field: final_path}})
+    return {"ok": True, "path": final_path, "size": len(buf), "chunks": len(chunks)}
 
 
 @router.post("/student/attempt/{attempt_id}/proctoring-event")
