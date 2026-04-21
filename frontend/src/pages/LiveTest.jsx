@@ -184,7 +184,7 @@ export default function LiveTest() {
       // Requesting fullscreen here (inside the same user gesture that started
       // the click handler) is permitted by the browser.
       if (on("fullscreen_lockdown")) {
-        try { await document.documentElement.requestFullscreen(); } catch (e) {}
+        try { await document.documentElement.requestFullscreen(); } catch (e) { /* noop */ }
       }
 
       // Virtual camera heuristic — gated
@@ -212,35 +212,56 @@ export default function LiveTest() {
           } else {
             toast.error("Screen share failed. Please try again and pick 'Entire Screen'.", { duration: 10000 });
           }
-          stopAllTracks(camStreamRef.current);
+          if (document.fullscreenElement) { try { await document.exitFullscreen(); } catch (err) { /* noop */ } }
           return;
         }
         screenStreamRef.current = scr;
         scr.getVideoTracks()[0].onended = () => logEvent("fullscreen_exit", "high", "Screen share stopped");
+
+        // Any failure from THIS point on must stop the screen share so the
+        // candidate isn't left with an orphaned system-wide share bar while
+        // the exam hasn't actually started. Done via a local helper.
+        const cleanupAfterScreen = () => {
+          try { stopAllTracks(scr); } catch (e) { /* noop */ }
+          screenStreamRef.current = null;
+          if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) { /* noop */ } }
+        };
 
         // Fetch client IP for watermark (best-effort)
         let clientIp = "";
         try {
           const { data: ci } = await api.get("/student/client-info");
           clientIp = ci?.ip || "";
-        } catch (e) {}
+        } catch (e) { /* noop */ }
 
-        const wm = createWatermarkedScreenStream(scr, {
-          name: attempt?.student_name || "",
-          id: attempt?.id?.slice(0, 8) || "",
-          ip: clientIp,
-        });
-        watermarkedScreenRef.current = wm;
-        // Incremental chunk uploader — every ~5s a screen chunk is POSTed
-        // to /recording-chunk so a mid-test failure never loses the whole
-        // screen recording.
-        const screenUploader = makeChunkUploader({ api, attemptId: attempt.id, kind: "screen" });
-        screenChunkUploaderRef.current = screenUploader;
-        const scrRec = new ChunkedRecorder(wm.stream, pickMime(true), {
-          onChunk: (blob) => screenUploader.push(blob),
-        });
-        scrRec.start();
-        screenRecorderRef.current = scrRec;
+        let wm, scrRec;
+        try {
+          wm = createWatermarkedScreenStream(scr, {
+            name: attempt?.student_name || "",
+            id: attempt?.id?.slice(0, 8) || "",
+            ip: clientIp,
+          });
+          watermarkedScreenRef.current = wm;
+          const screenUploader = makeChunkUploader({ api, attemptId: attempt.id, kind: "screen" });
+          screenChunkUploaderRef.current = screenUploader;
+          scrRec = new ChunkedRecorder(wm.stream, pickMime(true), {
+            onChunk: (blob) => screenUploader.push(blob),
+          });
+          scrRec.start();
+          // Surface recorder-level errors that would otherwise be silent:
+          if (scrRec.recorder) {
+            scrRec.recorder.onerror = (ev) => {
+              console.error("[screen MediaRecorder error]", ev?.error || ev);
+            };
+          }
+          screenRecorderRef.current = scrRec;
+        } catch (e) {
+          console.error("[startCapturing] screen pipeline failed:", e);
+          cleanupAfterScreen();
+          const detail = e?.message ? ` (${e.name || "Error"}: ${e.message})` : "";
+          toast.error(`Could not start the screen recorder${detail}. Please refresh and try again.`, { duration: 12000 });
+          return;
+        }
       }
 
       // Webcam recording — reuse the recorder started in EnvironmentCheck so
@@ -259,14 +280,26 @@ export default function LiveTest() {
       setPhase("listening");
       startQuestion(0);
     } catch (e) {
-      // If fullscreen was entered but anything else failed, exit cleanly
-      if (document.fullscreenElement) { try { await document.exitFullscreen(); } catch (err) {} }
-      const msg = (e && e.name === "NotAllowedError")
-        ? "Camera/microphone permission denied. Enable both in browser settings and refresh — the test cannot start without webcam video."
-        : (e && e.name === "NotFoundError")
-          ? "No camera or microphone detected on this device. Connect a webcam and retry."
-          : "Camera or screen permission denied — cannot start test.";
-      toast.error(msg, { duration: 10000 });
+      // Log the FULL error so we can actually diagnose mystery "permission
+      // denied" reports. The candidate-facing toast now includes the error
+      // name + message when available instead of a vague generic string.
+      console.error("[startCapturing] fatal:", e);
+      if (document.fullscreenElement) { try { await document.exitFullscreen(); } catch (err) { /* noop */ } }
+      try { stopAllTracks(screenStreamRef.current); } catch (err) { /* noop */ }
+      screenStreamRef.current = null;
+
+      let msg;
+      if (e && e.name === "NotAllowedError") {
+        msg = "Camera/microphone permission denied. Enable both in browser settings and refresh — the test cannot start without webcam video.";
+      } else if (e && e.name === "NotFoundError") {
+        msg = "No camera or microphone detected on this device. Connect a webcam and retry.";
+      } else if (e && e.name === "NotReadableError") {
+        msg = "Your webcam is already in use by another application (Zoom, Teams, etc.). Please close it and refresh.";
+      } else {
+        const detail = e?.message ? ` (${e.name || "Error"}: ${e.message})` : "";
+        msg = `Could not start the test${detail}. Please refresh the page and try again.`;
+      }
+      toast.error(msg, { duration: 12000 });
     }
   };
 

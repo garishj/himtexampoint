@@ -29,7 +29,12 @@ export async function getScreenStream() {
   const track = stream.getVideoTracks()[0];
   const settings = (track && track.getSettings && track.getSettings()) || {};
   const surface = settings.displaySurface;
-  if (surface && surface !== "monitor") {
+  // Post-check: only reject when we have POSITIVE evidence the candidate
+  // picked a tab or a single window. Some Chromium builds and Firefox return
+  // `undefined` or `"screen"` even for full-monitor picks, and rejecting
+  // those false-positives locked real candidates out of the exam after they
+  // HAD shared the entire screen.
+  if (surface === "browser" || surface === "window") {
     stream.getTracks().forEach((t) => t.stop());
     const err = new Error("SCREEN_NOT_MONITOR");
     err.name = "ScreenSurfaceError";

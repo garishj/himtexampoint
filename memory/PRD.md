@@ -84,16 +84,13 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P3**: Move CORS middleware registration before `include_router` (style)
 
 ## Recently resolved (Feb 2026 iteration 10 — carryover fixes)
-- ✅ **Chunked incremental recording uploads** (user-reported: "webcam/screen recording not displayed in admin portal — fix forever"):
-  - **Root cause**: the app used to upload one monolithic ~100-500 MB webcam/screen blob at submit time; any network blip, abrupt tab close, or MediaRecorder stop-race produced zero upload.
-  - **Fix**: `ChunkedRecorder` now flushes a 5-second chunk via `onChunk`. New `makeChunkUploader` in `lib/media.js` serially POSTs each chunk to `POST /student/attempt/{id}/recording-chunk`. Webcam uploader is wired in `sessionMedia.startSessionWebcamRecording({ api, attemptId })` so it runs from EnvironmentCheck straight through LiveTest. Screen uploader lives in `LiveTest.startCapturing`.
-  - At submit, `finalize()` drains both uploaders (20s cap) then calls `POST /student/attempt/{id}/recording-finalize` which concatenates all chunks server-side into a single `.webm` and sets `{kind}_recording_path`. Idempotent + safe when 0 chunks arrived.
-  - New backend file: `backend/tests/test_chunked_recording.py` (9 tests — ordered chunk uploads, auth isolation, bad-kind 400, concat correctness, finalize idempotency, empty-chunks edge case, submit idempotency). **105/105 backend regression green.**
-- ✅ **True PATCH semantics on `/admin/tests/{id}`**: new `TestPatchIn` model with every field `Optional`; handler uses `exclude_unset=True`. Partial PATCH no longer clobbers `proctoring_config` or any unspecified field.
-- ✅ **LiveTest race conditions fixed** (user-reported: "timers showing irregular values, questions repeating by itself, unable to submit"):
-  - Synchronous `phaseRef`/`qIndexRef` mutations before every transition + `finishingRef`/`finalizingRef` re-entrancy guards.
-  - Level-poller interval moved into `lvlTimerRef` — no more leak across questions.
-  - Backend `POST /student/attempt/{id}/submit` is now **idempotent**: returns existing doc if status ∈ {grading, submitted, graded}, preventing duplicate background grading on retried network calls.
+- ✅ **"Camera or screen permission denied — cannot start test" false-positive fixed** (user-reported via screenshot — screen WAS being shared but a generic catch-all threw): 
+  - **Primary cause**: `getScreenStream` rejected any `displaySurface` value that wasn't exactly `"monitor"`. Some Chromium builds and Firefox return `undefined` or `"screen"` even for genuine full-monitor shares, locking candidates out. Changed rule to reject ONLY when positively `"browser"` or `"window"`.
+  - **Secondary cause**: any exception thrown AFTER screen permission was granted (watermark init, MediaRecorder init, etc.) hit a generic catch that showed a misleading "permission denied" message AND leaked the screen share. Split the inner screen pipeline into its own guarded block that cleans up (`stopAllTracks` + exit fullscreen) on failure, plus added `scrRec.recorder.onerror` handler to surface MediaRecorder errors and a proper `console.error(e)` in the outer catch. The user-facing toast now includes the real `error.name` + message.
+  - **New `NotReadableError` branch**: tells candidates their webcam is already in use by Zoom/Teams/etc. before they blame the exam.
+- ✅ **Chunked incremental recording uploads**: `ChunkedRecorder` flushes every 5s via `onChunk`; `makeChunkUploader` serially POSTs each chunk to `POST /student/attempt/{id}/recording-chunk`; at submit, `finalize()` drains and calls `POST /recording-finalize` which concatenates all chunks server-side into the final `.webm`. 9 new tests in `test_chunked_recording.py`. Covered by 105/105 backend regression.
+- ✅ **True PATCH semantics on `/admin/tests/{id}`** via `TestPatchIn` + `exclude_unset=True`.
+- ✅ **LiveTest race conditions fixed** (countdowns, question repetition, submission) — synchronous `phaseRef`/`qIndexRef`/reentrancy guards + idempotent `POST /submit`.
 
 ## Known External Issue
 - Emergent LLM proxy's upstream OpenAI Whisper key returns `sk-proj-*** invalid`. Chat (GPT-4o, GPT-5.1) unaffected. Bypassed by browser Web Speech API as primary STT. Server-side Whisper behind `ENABLE_SERVER_WHISPER=1` env flag.
