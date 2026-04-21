@@ -1,57 +1,97 @@
 # HIMT — Secure Oral Assessment Platform
 
 ## Problem Statement
-Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Replaces MCQs with Real-time Voice-Response (RVR): questions displayed, students speak answers on webcam, AI (STT+GPT) grades transcripts, human evaluator finalizes.
+Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Replaces MCQs with Real-time Voice-Response (RVR): questions displayed, students speak answers on webcam, AI (STT+GPT) grades transcripts, human evaluator finalizes. Includes extensive proctoring (360° env scan, ID OCR, lockdown browser, gaze tracking, audio fingerprinting) and an Admin/Evaluator dashboard.
 
-## Architecture
-- Frontend: React 19 + Tailwind + Shadcn UI + Fraunces/Inter/IBM Plex Mono
-- Backend: FastAPI + Motor (MongoDB) + emergentintegrations
-- STT: **Browser Web Speech API** (free, real-time, zero server cost, en-IN locale). Server-side Whisper used only as fallback.
-- Grading LLM: GPT-5.1 via Emergent LLM key; GPT-4o Vision for ID OCR
-- Storage: Emergent Object Storage (videos, audio, ID cards)
-- Auth: JWT admin login + one-time JWT student invite links
+## Architecture (refactored Feb 2026)
+- **Frontend**: React 19 + Tailwind + Shadcn UI (Fraunces / Inter / IBM Plex Mono)
+- **Backend**: FastAPI + Motor (MongoDB) + emergentintegrations — *modular router layout*:
+  - `server.py` — thin app assembler (startup/shutdown, router mounting, CORS, ~130 LOC)
+  - `core.py` — shared: `db`, env, auth deps (`require_admin`, `require_student`), helpers (`now_iso`, `make_token`, `decode_token`, `hash_pwd`), `resolve_questions_for_test`, `save_upload`
+  - `models.py` — all Pydantic request/response models
+  - `grading.py` — background tasks: `grade_attempt_task`, `_grade_answer`, `transcribe_answer_task`, `build_live_progress`
+  - `routers/admin_routes.py` — all `/admin/*` endpoints (login, tests, banks, invites, attempts, grading, ranksheet, docs, health, live-progress REST)
+  - `routers/student_routes.py` — all `/student/*` endpoints (verify, attempt lifecycle, ID OCR, env-scan, answer, recording, proctoring-event, submit, heartbeat, env-scan-handoff)
+  - `routers/public_routes.py` — `/public/*` (phone env-scan upload), `/files/{path}`, `/`
+  - `routers/websockets.py` — `register_websockets(app)` wires `/api/ws/admin/live-progress/{test_id}`
+- **STT**: Browser Web Speech API (zero-cost, real-time, en-IN). Server-side Whisper only when `ENABLE_SERVER_WHISPER=1`.
+- **Grading LLM**: GPT-5.1 via Emergent LLM key; GPT-4o Vision for ID OCR
+- **Storage**: Emergent Object Storage (videos, audio, ID cards)
+- **Auth**: JWT admin login + one-time JWT student invite links
 
-## Implemented (through iteration 8 — Feb 2026)
+## Implemented — Feb 2026 (iteration 10)
+### Refactor (this iteration)
+- **P0 Refactor**: `server.py` split from 1662 lines into 8 small, focused modules. All public URLs preserved — 0 regressions. Verified with 96/96 pytest (backend_test.py + test_iteration5_bugfixes.py + test_question_banks.py + test_refactor_regression.py).
+- WebSocket `/api/ws/admin/live-progress/{test_id}` still mounted correctly via `register_websockets(app)` helper.
+
+### Test-taker-reported bug fixes (this iteration)
+- **Camera feed black-screen in Environment Check & LiveTest**: replaced brittle `useEffect`-on-stream binding with callback-refs that re-bind `srcObject` on every mount (covers remount races on some Windows laptops). Applied to `EnvironmentCheck.jsx` main + ID preview `<video>` elements and the `LiveTest.jsx` mini webcam preview.
+- **ID capture failing silently**: `snapshot()` now `await`s a `waitForVideoReady()` loop (videoWidth > 0 & readyState ≥ 2) up to 4s before drawing — prevents all-black canvas captures that OCR could never resolve.
+- **Captured ID preview**: students now see the exact JPEG that was sent to OCR, with a prominent "Retake ID" button. Lets them spot blur / glare / cropped ID before being rejected.
+- **Submission resilience**: `finalize()` in `LiveTest.jsx` now retries each recording upload 3× with exp-backoff and no longer strands the candidate on failure — a new `submit_failed` phase shows an "Retry Submission" button + clear instructions ("Do NOT close this tab"). Submission API call itself is also retried 3×.
+
+### Auto-close tab on TestComplete
+- Visible 10-second countdown → `window.close()` → graceful fallback copy when close is blocked.
+
+## Implemented — prior iterations
 - Admin login (admin@himt.edu / himt12345), Evaluator Console dashboard
 - Tests CRUD with batch assignment, IST-scheduled windows, proctoring toggles (9)
-- **Question Banks**: separate collection. Create/list/update/delete banks + per-bank questions + CSV bulk import. One-shot auto-migration of legacy per-test questions into "Migrated · {title}" banks.
-- **Test-time question selection**: `question_selections: [{bank_id, count}]` + optional `specific_question_ids`. Random sample per attempt — each student gets a different pick.
-- Student invites with batch field, one-time JWT; bulk CSV upload/export
-- Student flow: StudentGate → EnvironmentCheck (camera + ID OCR + 4-dir env scan) → LiveTest (5-sec VAD, webcam + **watermarked** screen + mic recording, proctoring events, heartbeats) → TestComplete
-- **Watermarked screen recording**: canvas compositing with student Name + Attempt ID + IP diagonal tiling + timestamp badge
-- **Proctoring**: 9 toggles wired end-to-end (ID OCR, env scan, webcam, screen, tab-switch, fullscreen lockdown, gaze via FaceDetector, virtual camera, audio fingerprinting)
-- **Live Monitor**: WebSocket `/api/ws/admin/live-progress/{test_id}?token=<jwt>` streams every 2.5s with automatic 4-second fallback to REST polling. UI badge shows "WS · Real-time" or "Polling · 4s".
-- **Rank sheet with integrity scoring**: Final = AI×0.4 + Human×0.6; Severity = Σ(low=1, medium=2, high=3); Penalty = min(20%, severity×1.5); Integrity-adjusted = final × (1 − penalty/100). Rows sorted by adjusted score.
-- **Fast transcription pipeline**: `POST /api/student/attempt/{id}/answer` accepts `client_transcription` form field (from browser Web Speech API) — returns immediately. Only falls back to server Whisper via FastAPI BackgroundTasks if the client didn't supply one. Grading waits up to 60s for pending transcriptions before finalizing.
-- Background AI grading via asyncio.to_thread (event loop stays responsive)
-- try/finally ensures attempt.status always flips to submitted
-- **UI polish (Feb 2026)**: StudentGate name heading switched from heavy display serif (Fraunces) to clean sans-serif semibold.
-- **Camera feed fix (Feb 2026)**: Fixed black-screen bug on MobileEnvScan and LiveTest webcam preview — `srcObject` was being assigned to a still-unmounted `<video>` ref. Moved assignment into a `useEffect` gated on `phase`. Mobile armed-state now shows a yellow "CAMERA READY" banner; recording REC badge moved to top-center for visibility.
+- Question Banks: separate collection; CSV bulk import; one-shot legacy migration
+- Test-time question selection: random sample per attempt via `question_selections`
+- Student invites with batch field, one-time JWT; bulk CSV upload / export
+- Student flow: StudentGate → EnvironmentCheck (camera + ID OCR + 4-dir env scan OR phone QR 360° scan) → LiveTest (5-sec VAD, webcam + watermarked screen + mic recording, proctoring events, heartbeats) → TestComplete (auto-close)
+- Continuous session recording starts in EnvironmentCheck via `lib/sessionMedia.js` singleton; persists through LiveTest; released only on submit
+- Force `Entire Screen` share + auto-fullscreen lockdown
+- Silent STT: Web Speech API runs in background (auto-restarts on end)
+- Watermarked screen recording: canvas-composited diagonal tiling w/ Name · Attempt ID · IP + timestamp badge
+- 9 proctoring toggles wired end-to-end
+- Live Monitor: WebSocket live-progress @ 2.5s with REST polling fallback
+- Rank sheet with integrity scoring (severity penalty, cap 20%)
+- Bulk delete attempts + auto-refresh ranksheet
+- Admin HTML docs: Student Instructions + Admin Manual (download → Print → Save PDF)
+- 360° scan video + captured ID shown in Admin Attempt Grade
 
-## Key API
-- `/api/admin/question-banks` (CRUD + per-bank /questions + /questions/bulk)
-- `/api/admin/tests/{id}` with `question_selections` + `specific_question_ids`
-- `/api/student/attempt/{id}/answer` — now accepts `client_transcription` (free browser STT)
-- `/api/student/client-info` — returns {ip, student_id, name} for watermark
-- `/api/ws/admin/live-progress/{test_id}?token=` — admin WebSocket live monitor
-- `/api/admin/tests/{id}/ranksheet` — integrity_adjusted_score, severity, penalty fields
+## Key API (unchanged post-refactor)
+- `/api/admin/login`, `/api/admin/me`
+- `/api/admin/tests` (CRUD), `/api/admin/tests/{id}/ranksheet`
+- `/api/admin/question-banks` (CRUD + /questions + /questions/bulk)
+- `/api/admin/tests/{id}/invite`, `/api/admin/invites/bulk-delete`, `/api/admin/tests/{id}/invites/export-csv`
+- `/api/admin/tests/{id}/live-progress`, `/api/ws/admin/live-progress/{id}?token=…`
+- `/api/admin/attempts`, `/api/admin/attempts/bulk-delete`, `/api/admin/attempts/{id}/grade`, `/api/admin/attempts/{id}/regrade-ai`
+- `/api/admin/docs/student-instructions`, `/api/admin/docs/admin-manual`
+- `/api/student/verify`, `/api/student/attempt/start`, `/api/student/attempt/{id}`
+- `/api/student/attempt/{id}/{id-card,env-scan,answer,recording,submit,heartbeat,proctoring-event,env-scan-handoff,env-scan-status}`
+- `/api/student/client-info`
+- `/api/public/env-scan/{token}` (GET + POST upload)
+- `/api/files/{path}` (auth via Bearer or `?auth=<jwt>` for `<video src>`)
 
-## Files
-- backend/server.py (1400+ lines; migration block on startup)
-- frontend/src/pages/AdminDashboard.jsx (QuestionBanksPanel, BankSelectionEditor, LiveMonitorPanel with WS)
-- frontend/src/pages/LiveTest.jsx (watermarked screen stream, browser STT, non-blocking submit)
-- frontend/src/lib/media.js (createWatermarkedScreenStream helper)
-- frontend/src/pages/AdminAttemptGrade.jsx (transcription source badge)
-
-## Known External Issue
-- Emergent LLM proxy's upstream OpenAI Whisper key returns `sk-proj-*** invalid`. Chat (GPT-4o, GPT-5.1) unaffected. Bypassed by using browser Web Speech API as primary STT. Backend accepts `OPENAI_API_KEY` env override for optional direct OpenAI use.
+## Key DB schema
+- `tests`: id, title, scheduled_start/end, proctoring_config, question_selections, specific_question_ids, batches
+- `question_banks`: id, name, description, is_auto_migrated
+- `questions`: id, bank_id OR test_id (legacy), text, key_concepts, ideal_answer, max_score
+- `tokens`: id, jwt, email, student_name, batch, test_id, is_used, used_at, expires_at
+- `attempts`: id (unique), token_id (unique), test_id, status (in_progress|grading|submitted|graded), id_card_path, id_ocr, env_scan_paths, env_scan_video_path, webcam_recording_path, screen_recording_path, proctoring_flags, ai_total_score, human_total_score, final_score, question_ids, current_question_index, last_activity_at
+- `answers`: id, attempt_id, question_id, audio_path, transcription, transcription_status, transcription_source, ai_score, human_score, feedback
+- `env_scan_handoffs`: id (unique), attempt_id, consumed_at, video_path
+- `files`: id, storage_path, attempt_id, content_type, size, is_deleted
 
 ## Remaining / Backlog
-- P1: Email dispatcher (Resend/SendGrid) for invite links
-- P2: MediaPipe FaceMesh refinement for gaze (vs. FaceDetector)
-- P2: Mobile QR handoff for remote 360° scan
-- P2: Schedule reminder email trigger (24h and 1h prior to test)
-- Refactor: split server.py into /routers/ (admin, student, grading, ws)
+- **P1**: Email dispatcher (Resend/SendGrid) for invite links + scheduled reminders (24h, 1h prior)
+- **P2**: Embed Mobile QR directly into invite email to reduce onboarding friction
+- **P2**: "Device Preflight" panel on StudentGate (mic / cam / network test before commitment)
+- **P2**: MediaPipe FaceMesh refinement for gaze (vs. current FaceDetector)
+- **P3**: True PATCH semantics on `/admin/tests/{id}` (use `exclude_unset`) — currently clobbers missing fields to defaults
+- **P3**: Wrap `/heartbeat` body in Pydantic `HeartbeatIn` model
+- **P3**: Move CORS middleware registration before `include_router` (style)
+
+## Known External Issue
+- Emergent LLM proxy's upstream OpenAI Whisper key returns `sk-proj-*** invalid`. Chat (GPT-4o, GPT-5.1) unaffected. Bypassed by browser Web Speech API as primary STT. Server-side Whisper behind `ENABLE_SERVER_WHISPER=1` env flag.
 
 ## Test Credentials
-See /app/memory/test_credentials.md
+See `/app/memory/test_credentials.md`.
+
+## Testing
+- 96/96 pytest backend regression (backend_test.py 45 + test_iteration5_bugfixes.py 15 + test_question_banks.py 23 + test_refactor_regression.py 13). Run:
+  ```
+  REACT_APP_BACKEND_URL=<url> pytest /app/backend/tests/ -v -o asyncio_mode=auto
+  ```

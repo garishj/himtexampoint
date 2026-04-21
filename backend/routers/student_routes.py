@@ -149,6 +149,7 @@ async def start_attempt(student=Depends(require_student)):
         "env_scan_paths": [],
         "webcam_recording_path": None,
         "screen_recording_path": None,
+        "env_scan_video_path": None,
         "proctoring_flags": [],
         "ai_total_score": None,
         "human_total_score": None,
