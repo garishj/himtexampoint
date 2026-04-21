@@ -927,18 +927,34 @@ function InvitesPanel({ testId, invites, onChange }) {
             <div>
               <Label>Batch {assignedBatches.length > 0 ? "(required)" : "(optional)"}</Label>
               {assignedBatches.length > 0 ? (
-                <Select value={batch} onValueChange={setBatch}>
-                  <SelectTrigger className="rounded-sm font-mono" data-testid="invite-batch-select">
-                    <SelectValue placeholder="Pick a batch" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {assignedBatches.map((b) => (
-                      <SelectItem key={b} value={b}>{b}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <>
+                  <Select value={batch} onValueChange={setBatch}>
+                    <SelectTrigger className="rounded-sm font-mono" data-testid="invite-batch-select">
+                      <SelectValue placeholder="Pick a batch" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {assignedBatches.map((b) => (
+                        <SelectItem key={b} value={b}>{b}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[10px] text-slate-500 mt-1.5 font-mono uppercase tracking-wider">
+                    Assigned to this test · {assignedBatches.length} {assignedBatches.length === 1 ? "batch" : "batches"}
+                  </p>
+                </>
               ) : (
-                <Input value={batch} onChange={(e) => setBatch(e.target.value)} className="rounded-sm font-mono" placeholder="DNS-2026-A" data-testid="invite-batch-input" />
+                <>
+                  <Input
+                    value={batch}
+                    onChange={(e) => setBatch(e.target.value)}
+                    className="rounded-sm font-mono"
+                    placeholder="DNS-2026-A"
+                    data-testid="invite-batch-input"
+                  />
+                  <p className="text-[10px] text-slate-500 mt-1.5 font-mono uppercase tracking-wider">
+                    No batches assigned to this test — any label accepted. Edit the test to restrict.
+                  </p>
+                </>
               )}
             </div>
             <Button onClick={create} disabled={loading} className="w-full bg-[#0A2540] text-white rounded-sm" data-testid="invite-create-btn">

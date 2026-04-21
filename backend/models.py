@@ -51,8 +51,10 @@ class TestPatchIn(BaseModel):
     """Partial PATCH payload for `/admin/tests/{id}`. Every field is Optional —
     only the keys the client explicitly includes are persisted (`exclude_unset`),
     so PATCH never clobbers fields like `proctoring_config` back to defaults.
+    `extra="ignore"` silently drops metadata fields the frontend may spread
+    into the payload (id, created_by, attempts_count, …) so those don't 422.
     """
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     title: Optional[str] = None
     description: Optional[str] = None

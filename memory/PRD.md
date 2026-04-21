@@ -84,23 +84,15 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P3**: Move CORS middleware registration before `include_router` (style)
 
 ## Recently resolved (Feb 2026 iteration 10 — carryover fixes)
-- ✅ **`ReferenceError: makeChunkUploader is not defined` on production** (user screenshot):
-  - **Cause**: a prior search-replace on LiveTest.jsx's import block didn't actually persist, so `makeChunkUploader` and `getSessionWebcamChunkUploader` were referenced without being imported. Preview worked (hot-reloaded state was stale), but the production build saw the raw file and exploded at `startCapturing`.
-  - **Fix**: re-applied the import block; lint clean; 109/109 backend regression.
-- ✅ **Client-error telemetry** (new `POST /api/student/attempt/{id}/client-error`):
-  - Auth-gated by the student's invite JWT, 404 on cross-student.
-  - Fields server-side truncated (phase 64 / name 200 / message 2000 / stack 4000 / UA 500) — no Mongo-bomb surface.
-  - Attempt now initialised with `client_errors: []`.
-  - LiveTest wires into the existing catch blocks (`startCapturing`, `screen-pipeline`) AND registers global `window.onerror` + `unhandledrejection` listeners — any unhandled exception during the exam auto-reports.
-  - Payload includes `name`, `message`, `stack`, `user_agent`, `browser_info.{language, platform, displaySurface, onLine, hwConcurrency, url}`.
-  - Admin Attempt Grade renders a red panel (`data-testid="client-errors-panel"`) with the last 10 errors, newest first, with an expandable stack trace. No more chasing screenshots.
-  - Covered by 4 new tests in `backend/tests/test_client_error_telemetry.py`.
-- ✅ **"Camera or screen permission denied" false-positive**:
-  - `getScreenStream` now only rejects on POSITIVE evidence (`displaySurface === "browser"` or `"window"`). Chromium/Firefox builds that return `undefined` or `"screen"` no longer lock out real monitor shares.
-  - The outer catch now `console.error`s the full error + shows the real `name: message` in the toast + cleans up the orphaned screen share + exits fullscreen. New `NotReadableError` branch points at Zoom/Teams clashes.
-- ✅ **Chunked incremental recording uploads** (`ChunkedRecorder.onChunk` + `makeChunkUploader` + `POST /recording-chunk` + `POST /recording-finalize`) — loses at most 5s on abrupt tab close.
-- ✅ **True PATCH semantics on `/admin/tests/{id}`** via `TestPatchIn` + `exclude_unset=True`.
-- ✅ **LiveTest race conditions fixed** (countdowns, question repetition, submission) — synchronous `phaseRef`/`qIndexRef`/reentrancy guards + idempotent `POST /submit`.
+- ✅ **Test edit PATCH not saving** (user-reported): `TestPatchIn` was `extra="forbid"`, so the frontend's `...test` spread (which includes `id`, `created_at`, `attempts_count`, `question_count_actual`) made every PATCH return 422. Flipped to `extra="ignore"` — metadata fields are silently dropped, only declared fields persist via `exclude_unset=True`. Verified end-to-end with curl.
+- ✅ **Tab title now reads "HIMT Oral Assessment"** (was default CRA "Emergent | Fullstack App").
+- ✅ **StudentGate formatting** (user feedback "neatly formatted"): tightened vertical rhythm (`py-10` vs `py-16`), reduced name heading from `text-5xl` to `text-3xl sm:text-4xl`, matched card padding (`p-5`) and added iconography (Clock · Mic · Video · MonitorSmartphone · ShieldCheck), responsive CTA strip, smaller logo header bar. Equal-height cards with consistent borders.
+- ✅ **Invites batch dropdown**: now shows a clear helper subtitle below the field — "Assigned to this test · N batches" when restricted, or "No batches assigned — any label accepted. Edit the test to restrict." when the test has none. After the PATCH fix, batches genuinely persist so the dropdown populates correctly on subsequent visits.
+- ✅ **Production `ReferenceError: makeChunkUploader is not defined`** — re-added the missing imports in LiveTest.jsx.
+- ✅ **Client-error telemetry** — `POST /api/student/attempt/{id}/client-error` auto-captures startup failures (name/message/stack/UA/browser_info) and renders them in a red panel on `AdminAttemptGrade`.
+- ✅ **"Camera or screen permission denied" false-positive** — `getScreenStream` only rejects on positive `"browser"`/`"window"`, keeping `undefined`/`"screen"` as valid monitor shares; outer catch surfaces real error name+message.
+- ✅ **Chunked incremental recording uploads** — 5-second flushes + server-side `POST /recording-finalize` concatenation.
+- ✅ **LiveTest race conditions fixed** — sync refs + idempotent `POST /submit`.
 
 ## Known External Issue
 - Emergent LLM proxy's upstream OpenAI Whisper key returns `sk-proj-*** invalid`. Chat (GPT-4o, GPT-5.1) unaffected. Bypassed by browser Web Speech API as primary STT. Server-side Whisper behind `ENABLE_SERVER_WHISPER=1` env flag.
