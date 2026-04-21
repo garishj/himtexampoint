@@ -47,6 +47,28 @@ class TestIn(BaseModel):
     })
 
 
+class TestPatchIn(BaseModel):
+    """Partial PATCH payload for `/admin/tests/{id}`. Every field is Optional —
+    only the keys the client explicitly includes are persisted (`exclude_unset`),
+    so PATCH never clobbers fields like `proctoring_config` back to defaults.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    title: Optional[str] = None
+    description: Optional[str] = None
+    question_count: Optional[int] = None
+    ttr_seconds: Optional[int] = None
+    answer_duration_seconds: Optional[int] = None
+    total_duration_minutes: Optional[int] = None
+    proctoring_enabled: Optional[bool] = None
+    batches: Optional[List[str]] = None
+    scheduled_start: Optional[str] = None
+    scheduled_end: Optional[str] = None
+    question_selections: Optional[List[BankSelection]] = None
+    specific_question_ids: Optional[List[str]] = None
+    proctoring_config: Optional[dict] = None
+
+
 class QuestionBankIn(BaseModel):
     name: str
     description: str = ""

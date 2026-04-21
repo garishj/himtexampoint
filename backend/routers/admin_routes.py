@@ -9,7 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Qu
 
 from core import db, now_iso, hash_pwd, check_pwd, make_token, require_admin
 from models import (
-    AdminLoginIn, TestIn, QuestionBankIn, QuestionIn, InviteIn, HumanGradeIn,
+    AdminLoginIn, TestIn, TestPatchIn, QuestionBankIn, QuestionIn, InviteIn, HumanGradeIn,
 )
 from grading import grade_attempt_task, build_live_progress
 from student_instructions import STUDENT_INSTRUCTIONS_HTML
@@ -74,8 +74,19 @@ async def get_test(test_id: str, admin=Depends(require_admin)):
 
 
 @router.patch("/admin/tests/{test_id}")
-async def update_test(test_id: str, body: TestIn, admin=Depends(require_admin)):
-    await db.tests.update_one({"id": test_id}, {"$set": body.model_dump()})
+async def update_test(test_id: str, body: TestPatchIn, admin=Depends(require_admin)):
+    """True PATCH: only updates fields the client explicitly sent. Missing
+    fields (e.g. `proctoring_config`) are preserved, not re-defaulted."""
+    updates = body.model_dump(exclude_unset=True)
+    if not updates:
+        # Nothing to change — return current doc as-is
+        t = await db.tests.find_one({"id": test_id}, {"_id": 0})
+        if not t:
+            raise HTTPException(404, "Test not found")
+        return t
+    res = await db.tests.update_one({"id": test_id}, {"$set": updates})
+    if res.matched_count == 0:
+        raise HTTPException(404, "Test not found")
     return await db.tests.find_one({"id": test_id}, {"_id": 0})
 
 

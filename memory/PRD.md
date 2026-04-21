@@ -80,9 +80,11 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P2**: Embed Mobile QR directly into invite email to reduce onboarding friction
 - **P2**: "Device Preflight" panel on StudentGate (mic / cam / network test before commitment)
 - **P2**: MediaPipe FaceMesh refinement for gaze (vs. current FaceDetector)
-- **P3**: True PATCH semantics on `/admin/tests/{id}` (use `exclude_unset`) — currently clobbers missing fields to defaults
 - **P3**: Wrap `/heartbeat` body in Pydantic `HeartbeatIn` model
 - **P3**: Move CORS middleware registration before `include_router` (style)
+
+## Recently resolved (Feb 2026 iteration 10 — carryover fixes)
+- ✅ **True PATCH semantics on `/admin/tests/{id}`**: new `TestPatchIn` model with every field `Optional`; handler uses `exclude_unset=True`. Partial PATCH no longer clobbers `proctoring_config` or any unspecified field. 96/96 tests green.
 
 ## Known External Issue
 - Emergent LLM proxy's upstream OpenAI Whisper key returns `sk-proj-*** invalid`. Chat (GPT-4o, GPT-5.1) unaffected. Bypassed by browser Web Speech API as primary STT. Server-side Whisper behind `ENABLE_SERVER_WHISPER=1` env flag.
