@@ -2,6 +2,14 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { studentApi } from "../lib/api";
 import { getCamMicStream, getScreenStream, pickMime, ChunkedRecorder, VAD, stopAllTracks, createWatermarkedScreenStream } from "../lib/media";
+import {
+  getSessionCamStream,
+  setSessionCamStream,
+  getSessionWebcamRecorder,
+  startSessionWebcamRecording,
+  stopSessionWebcamRecording,
+  releaseSessionMedia,
+} from "../lib/sessionMedia";
 import { Button } from "../components/ui/button";
 import { Progress } from "../components/ui/progress";
 import { Logo, Overline, RecordingDot, VoiceWave } from "../components/himt/Primitives";
@@ -117,7 +125,14 @@ export default function LiveTest() {
 
   const startCapturing = async () => {
     try {
-      const cam = await getCamMicStream();
+      // Reuse the stream already granted in EnvironmentCheck — no second
+      // permission prompt. Fall back to a fresh getUserMedia() only if the
+      // session stream is missing (e.g. browser refresh on this page).
+      let cam = getSessionCamStream();
+      if (!cam || cam.getVideoTracks().every((t) => t.readyState !== "live")) {
+        cam = await getCamMicStream();
+        setSessionCamStream(cam);
+      }
       // Strict validation: must have a LIVE video track. If only audio came through
       // (user denied webcam permission or camera is in use elsewhere), fail hard.
       const videoTracks = cam.getVideoTracks();
@@ -139,6 +154,14 @@ export default function LiveTest() {
       // rendered only after we leave the "ready" phase, so camVideoRef.current
       // is null here on first invocation. The effect below handles both the
       // initial render and any remounts.
+
+      // Fullscreen lockdown FIRST — easier for the candidate to understand
+      // "the whole browser is now the exam" before the screen-share dialog.
+      // Requesting fullscreen here (inside the same user gesture that started
+      // the click handler) is permitted by the browser.
+      if (on("fullscreen_lockdown")) {
+        try { await document.documentElement.requestFullscreen(); } catch (e) {}
+      }
 
       // Virtual camera heuristic — gated
       if (on("virtual_camera_detection")) {
@@ -189,16 +212,14 @@ export default function LiveTest() {
         screenRecorderRef.current = scrRec;
       }
 
-      // Webcam recording — gated
+      // Webcam recording — reuse the recorder started in EnvironmentCheck so
+      // the session is captured continuously from the moment the candidate
+      // granted permission. Start one here only if none is already running
+      // (e.g. the candidate landed directly on LiveTest after a refresh).
       if (on("webcam_recording")) {
-        const camRec = new ChunkedRecorder(cam, pickMime(true));
-        camRec.start();
-        webcamRecorderRef.current = camRec;
-      }
-
-      // Fullscreen lockdown — gated
-      if (on("fullscreen_lockdown")) {
-        try { await document.documentElement.requestFullscreen(); } catch (e) {}
+        let sessionRec = getSessionWebcamRecorder();
+        if (!sessionRec) sessionRec = startSessionWebcamRecording();
+        webcamRecorderRef.current = sessionRec;
       }
 
       // Gaze detection via FaceDetector API if available — gated
@@ -207,6 +228,8 @@ export default function LiveTest() {
       setPhase("listening");
       startQuestion(0);
     } catch (e) {
+      // If fullscreen was entered but anything else failed, exit cleanly
+      if (document.fullscreenElement) { try { await document.exitFullscreen(); } catch (err) {} }
       const msg = (e && e.name === "NotAllowedError")
         ? "Camera/microphone permission denied. Enable both in browser settings and refresh — the test cannot start without webcam video."
         : (e && e.name === "NotFoundError")
@@ -381,6 +404,10 @@ export default function LiveTest() {
             for (let i = ev.resultIndex; i < ev.results.length; i++) {
               if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript + " ";
             }
+            // Append only finalised chunks to the transcript ref (sent to
+            // backend on finishAnswer). Interim / partial results are
+            // intentionally NOT stored or displayed — students found the
+            // live transcript distracting.
             if (finalText) transcriptRef.current += finalText;
           };
           r.onerror = (e) => {
@@ -470,9 +497,11 @@ export default function LiveTest() {
     setSubmitting(true);
     setPhase("saving");
     try {
-      // Stop main recorders
+      // Stop main recorders — use sessionMedia helper so we also release the
+      // underlying MediaStream when we're done with it.
       if (webcamRecorderRef.current) {
-        const webcamBlob = await webcamRecorderRef.current.stop();
+        const webcamBlob = await stopSessionWebcamRecording();
+        webcamRecorderRef.current = null;
         if (webcamBlob && webcamBlob.size > 0) {
           const fd = new FormData();
           fd.append("kind", "webcam");
@@ -492,7 +521,9 @@ export default function LiveTest() {
       await api.post(`/student/attempt/${attempt.id}/submit`);
       setPhase("done");
 
-      stopAllTracks(camStreamRef.current);
+      // Fully release the session webcam + mic now that everything is uploaded.
+      releaseSessionMedia();
+      camStreamRef.current = null;
       stopAllTracks(screenStreamRef.current);
       if (watermarkedScreenRef.current) {
         try { watermarkedScreenRef.current.stop(); } catch (e) {}
@@ -517,11 +548,16 @@ export default function LiveTest() {
             You're about to enter the exam.
           </h1>
           <p className="text-slate-600 mt-3">
-            Clicking Start will enable{on("fullscreen_lockdown") ? " full-screen lockdown," : ""} webcam,
-            microphone{on("screen_recording") ? " and screen sharing" : ""}.
-            Your spoken answers will be transcribed in real-time by your browser (no data leaves your device for transcription).
-            Please grant all permissions when prompted.
+            One click does everything. After you tap <b>Start Examination</b> below, the page will automatically:
           </p>
+          <ul className="mt-4 text-left text-sm text-slate-700 space-y-1.5 mx-auto max-w-md">
+            <li>• Switch your browser to <b>full-screen lockdown</b>.</li>
+            {on("screen_recording") && (
+              <li>• Open Chrome's share dialog — <b>pick "Entire Screen"</b> (not a tab or window). The test will reject tab/window picks.</li>
+            )}
+            <li>• Continue using the webcam + mic already running from pre-flight (no second permission prompt).</li>
+            <li>• Transcribe your spoken answers <b>live</b> on this page (Web Speech API — no data leaves your device).</li>
+          </ul>
           <Button
             onClick={startCapturing}
             className="mt-8 bg-[#0A2540] text-white rounded-sm px-10 py-6 text-base font-bold"
@@ -530,7 +566,7 @@ export default function LiveTest() {
             <Mic size={18} className="mr-2" /> Start Examination
           </Button>
           <div className="mt-4 text-xs text-slate-500 font-mono">
-            {on("screen_recording") ? "A browser prompt will ask you to share your entire screen." : "Webcam and microphone only — no screen share required."}
+            Recording: session webcam + mic is already active since pre-flight.
           </div>
         </div>
       </div>

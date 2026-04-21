@@ -8,7 +8,7 @@ import { Badge } from "../components/ui/badge";
 import { Logo, Overline, RecordingDot } from "../components/himt/Primitives";
 import { fmtIST, fmtISTTime } from "../lib/time";
 import { toast } from "sonner";
-import { ArrowLeft, Bot, UserCheck, Save, RefreshCw, Video, Monitor, ScanSearch, Image as ImageIcon } from "lucide-react";
+import { ArrowLeft, Bot, UserCheck, Save, RefreshCw, Video, Monitor, ScanSearch, Image as ImageIcon, IdCard } from "lucide-react";
 
 export default function AdminAttemptGrade() {
   const { attemptId } = useParams();
@@ -109,6 +109,61 @@ export default function AdminAttemptGrade() {
             </div>
           </div>
         </div>
+
+        {/* Captured ID card — full image + OCR detail, shown only when available */}
+        {attempt.id_card_path && (
+          <div className="bg-white border border-slate-200 rounded-sm p-5 mb-6 grid md:grid-cols-3 gap-5" data-testid="id-card-section">
+            <div className="md:col-span-1">
+              <Overline><IdCard size={12} className="inline mr-1" /> Captured ID card</Overline>
+              <img
+                src={fileUrl(attempt.id_card_path, token)}
+                alt="Captured ID card"
+                className="mt-3 w-full max-h-72 object-contain bg-slate-100 border border-slate-200 rounded-sm"
+                data-testid="id-card-image"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <Overline>OCR result</Overline>
+              <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
+                <div>
+                  <dt className="text-xs tracking-wider uppercase text-slate-500">Registered name</dt>
+                  <dd className="font-mono text-[#0A2540] font-bold mt-0.5">{attempt.student_name || "—"}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs tracking-wider uppercase text-slate-500">OCR'd name</dt>
+                  <dd className="font-mono text-[#0A2540] mt-0.5">{attempt.id_ocr?.name || "—"}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs tracking-wider uppercase text-slate-500">ID number</dt>
+                  <dd className="font-mono text-slate-700 mt-0.5">{attempt.id_ocr?.id_number || "—"}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs tracking-wider uppercase text-slate-500">Match ratio</dt>
+                  <dd className="mt-0.5">
+                    <span className={`font-mono font-bold ${attempt.id_ocr?.verified ? "text-green-700" : "text-red-600"}`}>
+                      {attempt.id_ocr?.match_ratio != null
+                        ? `${Math.round((attempt.id_ocr.match_ratio || 0) * 100)}%`
+                        : "—"}
+                    </span>
+                    <span className="text-xs text-slate-500 font-mono ml-1">
+                      (≥ {Math.round((attempt.id_ocr?.required_ratio || 0.75) * 100)}% required)
+                    </span>
+                  </dd>
+                </div>
+              </dl>
+              {attempt.id_ocr?.raw && (
+                <details className="mt-4">
+                  <summary className="text-xs tracking-wider uppercase text-slate-500 cursor-pointer hover:text-slate-700">
+                    Raw OCR output
+                  </summary>
+                  <pre className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-sm text-[11px] font-mono text-slate-600 whitespace-pre-wrap overflow-x-auto">
+                    {attempt.id_ocr.raw}
+                  </pre>
+                </details>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Recordings */}
         <div className="grid md:grid-cols-2 gap-4 mb-6">

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { studentApi } from "../lib/api";
-import { getCamMicStream, stopAllTracks } from "../lib/media";
+import { getCamMicStream } from "../lib/media";
+import { setSessionCamStream, startSessionWebcamRecording, hasSessionWebcamRecording } from "../lib/sessionMedia";
 import { Button } from "../components/ui/button";
 import { Logo, Overline } from "../components/himt/Primitives";
 import { toast } from "sonner";
@@ -25,8 +26,26 @@ export default function EnvironmentCheck() {
   const [phoneReceived, setPhoneReceived] = useState(false);
   const pollRef = useRef(null);
   const videoRef = useRef(null);
+  const idVideoRef = useRef(null);
   const canvasRef = useRef(null);
   const api = studentApi(token);
+
+  // Keep BOTH the main preview and the ID-capture preview bound to the live
+  // stream. Using useEffect (instead of inline callback refs) avoids the
+  // pattern where React detaches + reattaches the video element on every
+  // render, which on some Windows laptops caused the ID preview to freeze
+  // on a black frame mid-capture.
+  useEffect(() => {
+    if (!stream) return;
+    [videoRef.current, idVideoRef.current].forEach((v) => {
+      if (!v) return;
+      try {
+        if (v.srcObject !== stream) v.srcObject = stream;
+        const p = v.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (e) { /* noop */ }
+    });
+  }, [stream]);
 
   useEffect(() => {
     (async () => {
@@ -57,9 +76,21 @@ export default function EnvironmentCheck() {
         return;
       }
       setStream(s);
-      if (videoRef.current) { videoRef.current.srcObject = s; videoRef.current.play(); }
+      // Persist the stream at module level so LiveTest can reuse it without
+      // triggering another browser permission prompt.
+      setSessionCamStream(s);
+      // Start session-long webcam recording the moment the candidate grants
+      // permission — covers the entire pre-flight + live test + submit window.
+      // Only start if the current test has webcam recording enabled.
+      if ((test?.proctoring_config || {}).webcam_recording !== false) {
+        try {
+          startSessionWebcamRecording();
+        } catch (e) { /* noop */ }
+      }
+      // The useEffect above binds the stream to BOTH preview video elements
+      // as soon as setStream triggers a re-render; no direct assignment needed.
       setCamOk(true);
-      toast.success("Camera & microphone enabled.");
+      toast.success("Camera & microphone enabled. Session recording has started.");
     } catch (e) {
       const msg = (e && e.name === "NotAllowedError")
         ? "Camera/microphone permission denied. Enable both in your browser site settings and try again."
@@ -158,7 +189,9 @@ export default function EnvironmentCheck() {
   const canProceed = camOk && idOk && allEnvDone;
 
   const proceed = () => {
-    stopAllTracks(stream);
+    // IMPORTANT: do NOT stop the stream — it is stored in sessionMedia and
+    // reused by the LiveTest page so the candidate is not prompted twice.
+    // The stream and recorder are released on submit via releaseSessionMedia().
     nav(`/exam/${token}/live`);
   };
 
@@ -197,9 +230,17 @@ export default function EnvironmentCheck() {
                 <Camera size={16} className="mr-2" /> Enable Camera
               </Button>
             ) : (
-              <div className="mt-4 flex items-center gap-2 text-sm text-green-700 font-bold">
-                <CheckCircle2 size={16} /> Camera & mic active
-              </div>
+              <>
+                <div className="mt-4 flex items-center gap-2 text-sm text-green-700 font-bold">
+                  <CheckCircle2 size={16} /> Camera & mic active
+                </div>
+                {hasSessionWebcamRecording() && (
+                  <div className="mt-2 flex items-center gap-2 text-xs font-mono tracking-wider uppercase text-red-600" data-testid="session-recording-banner">
+                    <span className="h-2 w-2 rounded-full bg-red-500 recording-pulse inline-block" />
+                    Session recording · running
+                  </div>
+                )}
+              </>
             )}
           </Step>
 
@@ -217,9 +258,10 @@ export default function EnvironmentCheck() {
               {/* Live framing preview with dashed overlay */}
               <div className="relative bg-black aspect-video rounded-sm overflow-hidden">
                 <video
-                  ref={(el) => { if (el && stream) { el.srcObject = stream; el.muted = true; el.play().catch(()=>{});} }}
-                  playsInline muted
+                  ref={idVideoRef}
+                  playsInline muted autoPlay
                   className="absolute inset-0 w-full h-full object-cover"
+                  data-testid="id-capture-preview"
                 />
                 {/* Dashed framing guide */}
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
