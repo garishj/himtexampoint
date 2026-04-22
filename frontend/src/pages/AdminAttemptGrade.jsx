@@ -16,6 +16,12 @@ export default function AdminAttemptGrade() {
   const [attempt, setAttempt] = useState(null);
   const [humanScores, setHumanScores] = useState({});
   const [humanFeedback, setHumanFeedback] = useState({});
+  // AI-score overrides — editable per-answer. Initialised from the
+  // backend's persisted ai_score so a no-op save doesn't accidentally mark
+  // answers as overridden. Only answers whose ai_score diverges from the
+  // original get POSTed with ai_score_overridden=true.
+  const [aiScores, setAiScores] = useState({});
+  const [aiFeedback, setAiFeedback] = useState({});
   const [saving, setSaving] = useState(false);
   const token = localStorage.getItem("himt_admin_token");
 
@@ -23,12 +29,15 @@ export default function AdminAttemptGrade() {
     try {
       const { data } = await adminApi().get(`/admin/attempts/${attemptId}`);
       setAttempt(data);
-      const scores = {}; const fb = {};
+      const scores = {}; const fb = {}; const ai = {}; const aifb = {};
       (data.answers || []).forEach((a) => {
         scores[a.id] = a.human_score ?? a.ai_score ?? 0;
         fb[a.id] = a.human_feedback ?? "";
+        ai[a.id] = a.ai_score ?? 0;
+        aifb[a.id] = a.ai_feedback ?? "";
       });
       setHumanScores(scores); setHumanFeedback(fb);
+      setAiScores(ai); setAiFeedback(aifb);
     } catch (e) { toast.error("Failed to load attempt"); }
   };
 
@@ -37,10 +46,30 @@ export default function AdminAttemptGrade() {
   const saveGrade = async () => {
     setSaving(true);
     try {
-      await adminApi().post(`/admin/attempts/${attemptId}/grade`, {
-        scores: humanScores, feedback: humanFeedback,
+      // Only send AI overrides for answers where the admin actually
+      // changed the value — avoids accidentally stamping
+      // `ai_score_overridden=true` on every answer during a routine save.
+      const aiOverrides = {};
+      const aiFeedbackOverrides = {};
+      (attempt?.answers || []).forEach((a) => {
+        const current = Number(aiScores[a.id] ?? 0);
+        const original = Number(a.ai_score ?? 0);
+        if (current !== original) {
+          aiOverrides[a.id] = current;
+          aiFeedbackOverrides[a.id] = aiFeedback[a.id] ?? "";
+        }
       });
-      toast.success("Human grades saved, final score computed.");
+      const body = { scores: humanScores, feedback: humanFeedback };
+      if (Object.keys(aiOverrides).length) {
+        body.ai_scores = aiOverrides;
+        body.ai_feedback = aiFeedbackOverrides;
+      }
+      await adminApi().post(`/admin/attempts/${attemptId}/grade`, body);
+      toast.success(
+        Object.keys(aiOverrides).length
+          ? `Saved · ${Object.keys(aiOverrides).length} AI score(s) overridden, final score recomputed.`
+          : "Human grades saved, final score computed."
+      );
       await load();
     } catch (e) {
       toast.error(e?.response?.data?.detail || "Failed");
@@ -238,6 +267,8 @@ export default function AdminAttemptGrade() {
               <div className="mt-3">
                 <video
                   controls
+                  preload="metadata"
+                  playsInline
                   src={fileUrl(attempt.env_scan_video_path, token)}
                   className="w-full max-h-[420px] rounded-sm bg-black"
                   data-testid="env-scan-video"
@@ -344,12 +375,34 @@ export default function AdminAttemptGrade() {
                 {ans.audio_path && (
                   <audio controls src={fileUrl(ans.audio_path, token)} className="w-full mt-3" data-testid={`audio-${ans.id}`} />
                 )}
-                <div className="mt-4 p-3 bg-white border border-slate-200 rounded-sm">
+                <div className="mt-4 p-3 bg-white border border-slate-200 rounded-sm" data-testid={`ai-score-block-${ans.id}`}>
                   <div className="flex items-center justify-between">
-                    <Overline>AI Score</Overline>
-                    <div className="font-mono font-black text-[#0A2540] text-2xl">{ans.ai_score ?? "—"} <span className="text-xs text-slate-500">/ {ans.max_score}</span></div>
+                    <Overline>
+                      AI Score
+                      {ans.ai_score_overridden && (
+                        <Badge className="ml-2 rounded-sm bg-amber-500 text-white text-[9px] font-mono tracking-widest">OVERRIDDEN</Badge>
+                      )}
+                    </Overline>
+                    <span className="text-[10px] font-mono tracking-widest text-slate-400 uppercase">/ {ans.max_score}</span>
                   </div>
-                  <p className="text-xs text-slate-600 mt-2">{ans.ai_feedback || "—"}</p>
+                  <Input
+                    type="number" min={0} max={ans.max_score} step="0.5"
+                    value={aiScores[ans.id] ?? 0}
+                    onChange={(e) => setAiScores({ ...aiScores, [ans.id]: Number(e.target.value) })}
+                    className="rounded-sm font-mono text-xl h-11 mt-2"
+                    data-testid={`ai-score-input-${ans.id}`}
+                  />
+                  <Textarea
+                    value={aiFeedback[ans.id] ?? ""}
+                    onChange={(e) => setAiFeedback({ ...aiFeedback, [ans.id]: e.target.value })}
+                    className="rounded-sm mt-2 text-xs"
+                    rows={2}
+                    placeholder="AI feedback (editable if you override)"
+                    data-testid={`ai-feedback-${ans.id}`}
+                  />
+                  <p className="text-[10px] text-slate-500 font-mono mt-1.5 tracking-wider uppercase">
+                    Change only if the AI made a factual error · final score recomputes on save
+                  </p>
                 </div>
               </div>
 
@@ -413,7 +466,7 @@ function RecordingCard({ label, icon: Icon, path, token }) {
         {path && <RecordingDot />}
       </div>
       {path ? (
-        <video controls src={fileUrl(path, token)} className="w-full mt-3 rounded-sm bg-black" />
+        <video controls preload="metadata" playsInline src={fileUrl(path, token)} className="w-full mt-3 rounded-sm bg-black" />
       ) : (
         <div className="mt-3 p-8 bg-slate-50 border border-dashed border-slate-300 rounded-sm text-center text-sm text-slate-500">
           No recording uploaded

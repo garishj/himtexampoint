@@ -18,8 +18,13 @@ async def download_file(
     path: str,
     auth: Optional[str] = Query(None),
     authorization: Optional[str] = Header(None),
+    range_header: Optional[str] = Header(None, alias="Range"),
 ):
-    """Accepts token via query (for <video src>/<img src>) or Authorization header."""
+    """Accepts token via query (for <video src>/<img src>) or Authorization header.
+    Serves HTTP Range requests (206 Partial Content) so `<video controls>`
+    scrubbers can seek forward/back in webcam + screen recordings. Without
+    this, browsers download the whole blob and seeking is either impossible
+    or extremely slow on 30+ MB session recordings."""
     token = None
     if authorization and authorization.startswith("Bearer "):
         token = authorization[7:]
@@ -38,7 +43,49 @@ async def download_file(
         if not attempt or attempt.get("token_id") != p["sub"]:
             raise HTTPException(403, "Not owner")
     data, ct = get_object(path)
-    return Response(content=data, media_type=rec.get("content_type") or ct)
+    media_type = rec.get("content_type") or ct or "application/octet-stream"
+    total = len(data)
+
+    # Parse the Range header (e.g., "bytes=0-1023" or "bytes=1024-"). Any
+    # unparseable range falls through to a full 200 OK response, matching
+    # RFC 7233 behavior — browsers handle that gracefully too.
+    if range_header and range_header.lower().startswith("bytes="):
+        try:
+            spec = range_header.split("=", 1)[1].strip()
+            start_s, end_s = (spec.split("-", 1) + [""])[:2]
+            start = int(start_s) if start_s else 0
+            # If the client sends "bytes=0-", serve the rest of the file.
+            # Cap chunk size at 4 MB so the backend stays responsive even
+            # when a client asks for the whole video in one range.
+            end = int(end_s) if end_s else min(total - 1, start + 4 * 1024 * 1024 - 1)
+            end = min(end, total - 1)
+            if start > end or start >= total:
+                raise ValueError("range not satisfiable")
+            chunk = data[start : end + 1]
+            return Response(
+                content=chunk,
+                status_code=206,
+                media_type=media_type,
+                headers={
+                    "Content-Range": f"bytes {start}-{end}/{total}",
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": str(len(chunk)),
+                    "Cache-Control": "private, max-age=300",
+                },
+            )
+        except Exception:
+            # Fall through to the full-body response below.
+            pass
+
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(total),
+            "Cache-Control": "private, max-age=300",
+        },
+    )
 
 
 @router.get("/public/env-scan/{handoff_token}")

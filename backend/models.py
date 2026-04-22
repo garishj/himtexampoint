@@ -93,6 +93,13 @@ class InviteIn(BaseModel):
 class HumanGradeIn(BaseModel):
     scores: dict  # {answer_id: score}
     feedback: Optional[dict] = None  # {answer_id: text}
+    # Optional AI-score overrides. When an admin corrects an AI score (e.g.,
+    # the rubric got a fact wrong), we persist the new value + recompute
+    # ai_total_score + final_score atomically so the ranksheet stays in
+    # sync. Backwards-compatible: old clients that only send `scores` still
+    # work exactly as before.
+    ai_scores: Optional[dict] = None  # {answer_id: float}
+    ai_feedback: Optional[dict] = None  # {answer_id: text}
 
 
 class DisqualifyIn(BaseModel):

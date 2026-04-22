@@ -539,6 +539,16 @@ async def human_grade(attempt_id: str, body: HumanGradeIn, admin=Depends(require
     if not a:
         raise HTTPException(404, "Not found")
 
+    # Apply AI-score overrides FIRST (if the admin corrected any), so the
+    # recomputed ai_total_score below reflects the new values before we
+    # combine AI + Human into final_score.
+    if body.ai_scores:
+        for ans_id, score in body.ai_scores.items():
+            update = {"ai_score": float(score), "ai_score_overridden": True, "ai_score_overridden_by": admin.get("email")}
+            if body.ai_feedback and ans_id in body.ai_feedback:
+                update["ai_feedback"] = body.ai_feedback[ans_id]
+            await db.answers.update_one({"id": ans_id}, {"$set": update})
+
     human_total = 0.0
     for ans_id, score in body.scores.items():
         fb = (body.feedback or {}).get(ans_id, "")
@@ -547,11 +557,15 @@ async def human_grade(attempt_id: str, body: HumanGradeIn, admin=Depends(require
         )
         human_total += float(score)
 
-    ai_total = a.get("ai_total_score") or 0.0
+    # Recompute ai_total_score from persisted answer documents so overrides
+    # are reflected accurately (summing ans.ai_score across the attempt).
+    answers = await db.answers.find({"attempt_id": attempt_id}, {"_id": 0, "ai_score": 1}).to_list(500)
+    ai_total = sum(float(x.get("ai_score") or 0) for x in answers)
     final = round(ai_total * 0.4 + human_total * 0.6, 2)
     await db.attempts.update_one(
         {"id": attempt_id},
         {"$set": {
+            "ai_total_score": round(ai_total, 2),
             "human_total_score": round(human_total, 2),
             "final_score": final,
             "status": "graded",
