@@ -866,11 +866,23 @@ function InvitesPanel({ testId, invites, onChange, onTestMissing }) {
   const [batchFilter, setBatchFilter] = useState("all");
   const [loading, setLoading] = useState(false);
   const [assignedBatches, setAssignedBatches] = useState([]);
+  // Global batch registry so admins can reuse batches created on other
+  // tests without retyping — reported by real admin (Apr 2026 screenshot).
+  const [globalBatches, setGlobalBatches] = useState([]);
   const [selected, setSelected] = useState(new Set());
   const [showAddBatches, setShowAddBatches] = useState(false);
   const [newBatchesInput, setNewBatchesInput] = useState("");
   const [savingBatches, setSavingBatches] = useState(false);
   const [testMissing, setTestMissing] = useState(false);
+
+  const reloadGlobalBatches = async () => {
+    try {
+      const { data } = await adminApi().get("/admin/batches");
+      setGlobalBatches(data.batches || []);
+    } catch (e) { /* non-fatal */ }
+  };
+
+  useEffect(() => { reloadGlobalBatches(); }, []);
 
   const reloadAssignedBatches = async () => {
     if (!testId) return;
@@ -893,6 +905,7 @@ function InvitesPanel({ testId, invites, onChange, onTestMissing }) {
   useEffect(() => {
     if (!testId) return;
     reloadAssignedBatches();
+    reloadGlobalBatches();
     setSelected(new Set());
   }, [testId]);
 
@@ -917,6 +930,7 @@ function InvitesPanel({ testId, invites, onChange, onTestMissing }) {
       setAssignedBatches(merged);
       setNewBatchesInput("");
       setShowAddBatches(false);
+      reloadGlobalBatches();
       toast.success(`Added ${newLabels.length} batch${newLabels.length === 1 ? "" : "es"} to this test`);
     } catch (e) {
       if (e?.response?.status === 404) {
@@ -930,6 +944,30 @@ function InvitesPanel({ testId, invites, onChange, onTestMissing }) {
       }
     } finally {
       setSavingBatches(false);
+    }
+  };
+
+  /**
+   * One-click attach: admin picks a batch that exists on another test but
+   * isn't yet on THIS test. We silently add it to test.batches (same as
+   * saveBatches), then select it as the current batch. Saves the "copy
+   * label → paste → add → select" five-click workflow.
+   */
+  const attachAndSelectBatch = async (label) => {
+    if (!label) return;
+    if ((assignedBatches || []).includes(label)) {
+      setBatch(label);
+      return;
+    }
+    try {
+      const merged = Array.from(new Set([...(assignedBatches || []), label]));
+      await adminApi().patch(`/admin/tests/${testId}`, { batches: merged });
+      setAssignedBatches(merged);
+      setBatch(label);
+      reloadGlobalBatches();
+      toast.success(`Attached "${label}" to this test`);
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Failed to attach batch");
     }
   };
 
@@ -959,10 +997,16 @@ function InvitesPanel({ testId, invites, onChange, onTestMissing }) {
 
   const downloadSample = async () => {
     try {
-      const res = await adminApi().get("/admin/invites/sample-csv", { responseType: "blob" });
-      const url = URL.createObjectURL(res.data);
-      const a = document.createElement("a"); a.href = url; a.download = "himt_students_sample.csv"; a.click();
-      URL.revokeObjectURL(url);
+      // Pass test_id so the sample rows use the current test's actual
+      // configured batches instead of hardcoded `DNS-2026-A/B` strings.
+      // Admins reported they had to rename every placeholder by hand.
+      const url = testId
+        ? `/admin/invites/sample-csv?test_id=${encodeURIComponent(testId)}`
+        : "/admin/invites/sample-csv";
+      const res = await adminApi().get(url, { responseType: "blob" });
+      const blobUrl = URL.createObjectURL(res.data);
+      const a = document.createElement("a"); a.href = blobUrl; a.download = "himt_students_sample.csv"; a.click();
+      URL.revokeObjectURL(blobUrl);
     } catch (e) { toast.error("Download failed"); }
   };
 
@@ -1021,26 +1065,70 @@ function InvitesPanel({ testId, invites, onChange, onTestMissing }) {
                 </button>
               </div>
 
-              {assignedBatches.length > 0 ? (
-                <Select value={batch} onValueChange={setBatch}>
-                  <SelectTrigger className="rounded-sm font-mono" data-testid="invite-batch-select">
-                    <SelectValue placeholder="Pick a batch" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {assignedBatches.map((b) => (
-                      <SelectItem key={b} value={b}>{b}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <Input
-                  value={batch}
-                  onChange={(e) => setBatch(e.target.value)}
-                  className="rounded-sm font-mono"
-                  placeholder="DNS-2026-A"
-                  data-testid="invite-batch-input"
-                />
-              )}
+              {(() => {
+                const assignedSet = new Set(assignedBatches || []);
+                const otherBatches = (globalBatches || []).filter((b) => !assignedSet.has(b));
+                // Show the select whenever ANY batch exists anywhere (this
+                // test OR other tests). Admin screenshot case: GME30 only
+                // on current test + other batches created on other tests —
+                // previously invisible here, now reachable via the
+                // "Other batches" group.
+                const hasAnyBatch = assignedBatches.length > 0 || otherBatches.length > 0;
+                if (!hasAnyBatch) {
+                  return (
+                    <Input
+                      value={batch}
+                      onChange={(e) => setBatch(e.target.value)}
+                      className="rounded-sm font-mono"
+                      placeholder="DNS-2026-A"
+                      data-testid="invite-batch-input"
+                    />
+                  );
+                }
+                return (
+                  <Select
+                    value={batch}
+                    onValueChange={(val) => {
+                      // If the picked batch isn't yet attached to this
+                      // test, auto-attach it before selecting. One click.
+                      if (assignedSet.has(val)) setBatch(val);
+                      else attachAndSelectBatch(val);
+                    }}
+                  >
+                    <SelectTrigger className="rounded-sm font-mono" data-testid="invite-batch-select">
+                      <SelectValue placeholder="Pick a batch" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {assignedBatches.length > 0 && (
+                        <>
+                          <div className="px-2 pt-1.5 pb-1 text-[9px] font-mono font-bold tracking-widest uppercase text-slate-500">
+                            Assigned to this test
+                          </div>
+                          {assignedBatches.map((b) => (
+                            <SelectItem key={`a-${b}`} value={b} data-testid={`batch-option-${b}`}>{b}</SelectItem>
+                          ))}
+                        </>
+                      )}
+                      {otherBatches.length > 0 && (
+                        <>
+                          <div className="px-2 pt-2 pb-1 text-[9px] font-mono font-bold tracking-widest uppercase text-slate-500 border-t border-slate-200 mt-1">
+                            Other batches (auto-attach)
+                          </div>
+                          {otherBatches.map((b) => (
+                            <SelectItem
+                              key={`o-${b}`}
+                              value={b}
+                              data-testid={`batch-option-other-${b}`}
+                            >
+                              {b}
+                            </SelectItem>
+                          ))}
+                        </>
+                      )}
+                    </SelectContent>
+                  </Select>
+                );
+              })()}
 
               {assignedBatches.length > 0 ? (
                 <p className="text-[10px] text-slate-500 mt-1.5 font-mono uppercase tracking-wider">

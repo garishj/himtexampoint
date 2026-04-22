@@ -400,14 +400,58 @@ async def bulk_upload_invites(test_id: str, file: UploadFile = File(...), admin=
     return {"created": len(created), "errors": errors, "invites": created}
 
 
+@router.get("/admin/batches")
+async def list_all_batches(admin=Depends(require_admin)):
+    """Global batch registry — distinct batch labels discovered across
+    every test's `batches` array + every historical invite's `batch`
+    field. Powers the Invites-panel dropdown so admins see the full set
+    of batches they've ever used and can reuse them on new tests without
+    retyping. Filters out null/empty."""
+    by_test = await db.tests.distinct("batches")
+    by_invite = await db.tokens.distinct("batch")
+    merged = sorted({(b or "").strip() for b in (by_test + by_invite) if (b or "").strip()})
+    return {"batches": merged}
+
+
 @router.get("/admin/invites/sample-csv")
-async def sample_invites_csv(admin=Depends(require_admin)):
-    content = (
-        "student_name,email,batch\n"
-        "Arjun Sharma,arjun.sharma@college.edu,DNS-2026-A\n"
-        "Priya Nair,priya.nair@college.edu,DNS-2026-A\n"
-        "Rahul Verma,rahul.verma@college.edu,DNS-2026-B\n"
-    )
+async def sample_invites_csv(
+    test_id: Optional[str] = Query(None),
+    admin=Depends(require_admin),
+):
+    """Student-invite CSV template. When `test_id` is provided, the sample
+    rows use the test's actual configured batches so admins get a real,
+    usable template — no more renaming placeholder `DNS-2026-A` strings by
+    hand. Falls back to generic placeholders when the test has no batches
+    assigned or when no `test_id` is supplied."""
+    batches = []
+    if test_id:
+        t = await db.tests.find_one({"id": test_id}, {"_id": 0, "batches": 1})
+        if t:
+            batches = [b for b in (t.get("batches") or []) if b]
+
+    header = "student_name,email,batch\n"
+    if batches:
+        rows = []
+        # Generate up to 6 sample rows, cycling through the test's batches
+        # so admins see how to distribute candidates across multiple batches.
+        sample_people = [
+            ("Arjun Sharma", "arjun.sharma@college.edu"),
+            ("Priya Nair", "priya.nair@college.edu"),
+            ("Rahul Verma", "rahul.verma@college.edu"),
+            ("Anita Rao", "anita.rao@college.edu"),
+            ("Vikram Iyer", "vikram.iyer@college.edu"),
+            ("Meera Menon", "meera.menon@college.edu"),
+        ]
+        for i, (name, email) in enumerate(sample_people):
+            batch = batches[i % len(batches)]
+            rows.append(f"{name},{email},{batch}")
+        content = header + "\n".join(rows) + "\n"
+    else:
+        content = header + (
+            "Arjun Sharma,arjun.sharma@college.edu,DNS-2026-A\n"
+            "Priya Nair,priya.nair@college.edu,DNS-2026-A\n"
+            "Rahul Verma,rahul.verma@college.edu,DNS-2026-B\n"
+        )
     return Response(
         content=content,
         media_type="text/csv",
