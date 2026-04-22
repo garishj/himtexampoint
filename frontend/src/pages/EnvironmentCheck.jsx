@@ -190,24 +190,14 @@ export default function EnvironmentCheck() {
   const uploadIdCard = async (file) => {
     if (!attempt) return;
     setIdUploading(true);
-    toast.loading("Running OCR on ID card…", { id: "ocr" });
+    toast.loading("Uploading ID card…", { id: "ocr" });
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const { data } = await api.post(`/student/attempt/${attempt.id}/id-card`, fd);
-      setIdOCR(data.ocr);
-      if (data.ocr?.verified) {
-        setIdUploaded(true);
-        toast.success(`Identity verified (${Math.round((data.ocr.match_ratio || 0) * 100)}% match).`, { id: "ocr" });
-      } else {
-        setIdUploaded(false);
-        const pct = Math.round((data.ocr?.match_ratio || 0) * 100);
-        const detected = data.ocr?.name || "(name not detected)";
-        toast.error(
-          `ID name "${detected}" matched only ${pct}% with "${data.ocr?.expected_name || "assigned student"}". Need ≥75% — please re-upload a clearer photo of the correct student's ID.`,
-          { id: "ocr", duration: 8000 },
-        );
-      }
+      await api.post(`/student/attempt/${attempt.id}/id-card`, fd);
+      setIdOCR(null);
+      setIdUploaded(true);
+      toast.success("ID card captured.", { id: "ocr" });
     } catch (e) {
       toast.error("ID upload failed — please retake.", { id: "ocr", duration: 6000 });
     } finally {
@@ -230,7 +220,10 @@ export default function EnvironmentCheck() {
       setHandoffToken(data.handoff_token);
       const url = `${window.location.origin}/env-scan/${data.handoff_token}`;
       setQrUrl(url);
-      // Start polling for status
+      // Start polling for status.
+      // Aggressive 1.2s poll so the desktop flips to "received" within
+      // ~1s of the phone upload finishing — old 2.5s interval felt like
+      // a hang to students after a successful phone upload.
       if (pollRef.current) clearInterval(pollRef.current);
       pollRef.current = setInterval(async () => {
         try {
@@ -241,7 +234,7 @@ export default function EnvironmentCheck() {
             toast.success("360° room scan received from phone.");
           }
         } catch (e) {}
-      }, 2500);
+      }, 1200);
     } catch (e) {
       toast.error("Could not generate QR code");
     }
@@ -312,12 +305,12 @@ export default function EnvironmentCheck() {
             )}
           </Step>
 
-          {/* ID Card — gated by pc.id_ocr */}
+          {/* ID Card — capture only (OCR verification removed per admin request) */}
           {requireId && (
             <Step
               number="02"
               icon={IdCard}
-              title="Verify your identity (live)"
+              title="Capture your ID card"
               done={idUploaded}
               testid="step-id"
               disabled={!camOk}
@@ -382,23 +375,13 @@ export default function EnvironmentCheck() {
                 </div>
               )}
 
-              {/* Status */}
-              {idOCR && (
-                <div className="bg-slate-50 border border-slate-200 rounded-sm p-3 text-xs">
-                  <div className={`font-bold ${idOCR.verified ? "text-green-700" : "text-red-700"}`}>
-                    {idOCR.verified ? "Identity verified ✓" : "Identity NOT verified ✕"}
+              {/* ID capture status (OCR removed — capture-only) */}
+              {idUploaded && (
+                <div className="bg-emerald-50 border border-emerald-300 rounded-sm p-3 text-xs">
+                  <div className="font-bold text-emerald-700">ID card captured ✓</div>
+                  <div className="text-slate-600 mt-1 font-mono">
+                    Your ID photo has been saved as exam evidence. You can proceed.
                   </div>
-                  <div className="text-slate-600 mt-1 font-mono" data-testid="id-ocr-details">
-                    Detected: {idOCR.name || "—"} · Expected: {idOCR.expected_name || "—"}<br />
-                    Match: <span className={idOCR.verified ? "text-green-700 font-bold" : "text-red-700 font-bold"}>
-                      {Math.round((idOCR.match_ratio || 0) * 100)}%
-                    </span> (need ≥ 75%)
-                  </div>
-                  {!idOCR.verified && (
-                    <div className="mt-2 text-red-700">
-                      Re-upload a clearer photo of the correct student's ID. The test cannot start until this matches.
-                    </div>
-                  )}
                 </div>
               )}
 
@@ -426,7 +409,7 @@ export default function EnvironmentCheck() {
                 </label>
               </div>
               <p className="text-[10px] text-slate-500 font-mono text-center">
-                Hold your ID inside the dashed box · name must match ≥ 75%
+                Hold your ID inside the dashed box · photo saved as exam evidence
               </p>
             </div>
             </Step>

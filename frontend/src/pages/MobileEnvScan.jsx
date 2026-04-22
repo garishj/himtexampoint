@@ -12,6 +12,7 @@ export default function MobileEnvScan() {
   const [errMsg, setErrMsg] = useState("");
   const [studentName, setStudentName] = useState("");
   const [secondsLeft, setSecondsLeft] = useState(RECORD_SECONDS);
+  const [uploadPct, setUploadPct] = useState(0);
   const streamRef = useRef(null);
   const recorderRef = useRef(null);
   const chunksRef = useRef([]);
@@ -42,8 +43,18 @@ export default function MobileEnvScan() {
 
   const enableCam = async () => {
     try {
+      // Smaller capture resolution — a 10-second 360° room sweep is
+      // evidence only, not an HD recording. 640x360 @ 15fps keeps the
+      // resulting blob well under 2 MB on most phones, so the upload
+      // completes in seconds even on shipboard Wi-Fi. Previously the phone
+      // was capturing 1280x720 which produced ~8–15 MB webm files.
       const s = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 640, max: 854 },
+          height: { ideal: 360, max: 480 },
+          frameRate: { ideal: 15, max: 20 },
+        },
         audio: false,
       });
       streamRef.current = s;
@@ -74,7 +85,13 @@ export default function MobileEnvScan() {
     if (!streamRef.current) return;
     chunksRef.current = [];
     const mime = pickMime(true);
-    const mr = new MediaRecorder(streamRef.current, mime ? { mimeType: mime } : undefined);
+    // Cap video bitrate so 10s @ 640×360 produces ~0.5–1 MB blobs. Phone
+    // bitrate previously defaulted to ~2–3 Mbps which inflated uploads on
+    // weak cellular / shipboard Wi-Fi.
+    const opts = {};
+    if (mime) opts.mimeType = mime;
+    opts.videoBitsPerSecond = 600_000;
+    const mr = new MediaRecorder(streamRef.current, opts);
     mr.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data); };
     mr.onstop = uploadRecording;
     mr.start();
@@ -94,11 +111,23 @@ export default function MobileEnvScan() {
 
   const uploadRecording = async () => {
     setPhase("uploading");
+    setUploadPct(0);
     try {
       const blob = new Blob(chunksRef.current, { type: recorderRef.current?.mimeType || "video/webm" });
       const fd = new FormData();
       fd.append("file", new File([blob], "env_scan.webm", { type: blob.type }));
-      await axios.post(`${API}/public/env-scan/${handoffToken}/upload`, fd);
+      await axios.post(`${API}/public/env-scan/${handoffToken}/upload`, fd, {
+        onUploadProgress: (ev) => {
+          if (ev && ev.total) {
+            setUploadPct(Math.round((ev.loaded * 100) / ev.total));
+          } else if (ev && ev.loaded) {
+            // Some browsers don't set total — estimate off blob size.
+            const est = Math.min(99, Math.round((ev.loaded * 100) / Math.max(1, blob.size)));
+            setUploadPct(est);
+          }
+        },
+      });
+      setUploadPct(100);
       stopAllTracks(streamRef.current);
       setPhase("done");
     } catch (e) {
@@ -194,9 +223,16 @@ export default function MobileEnvScan() {
 
       {phase === "uploading" && (
         <div className="flex-1 flex items-center justify-center p-6 text-center">
-          <div>
+          <div className="w-full max-w-xs">
             <div className="text-slate-200 text-lg">Uploading video…</div>
-            <div className="text-xs text-slate-400 mt-2 font-mono">Do not close this page</div>
+            <div className="mt-4 h-2 w-full bg-white/10 rounded-sm overflow-hidden" data-testid="env-scan-upload-progress">
+              <div
+                className="h-full bg-emerald-400 transition-all duration-300"
+                style={{ width: `${uploadPct}%` }}
+              />
+            </div>
+            <div className="mt-2 font-mono text-xs text-emerald-300">{uploadPct}%</div>
+            <div className="text-xs text-slate-400 mt-3 font-mono">Do not close this page</div>
           </div>
         </div>
       )}

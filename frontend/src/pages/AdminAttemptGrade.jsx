@@ -169,14 +169,16 @@ export default function AdminAttemptGrade() {
               <span className={`font-mono font-bold ${(attempt.proctoring_flags?.length || 0) > 3 ? "text-red-600" : "text-slate-700"}`}>
                 {attempt.proctoring_flags?.length || 0} flag(s)
               </span>
-              {attempt.id_ocr?.verified
-                ? <Badge className="ml-2 rounded-sm bg-green-600 text-white">ID Verified</Badge>
-                : <Badge className="ml-2 rounded-sm bg-amber-500 text-white">ID Unverified</Badge>}
+              {attempt.id_card_path
+                ? <Badge className="ml-2 rounded-sm bg-green-600 text-white">ID Captured</Badge>
+                : <Badge className="ml-2 rounded-sm bg-amber-500 text-white">ID Missing</Badge>}
             </div>
           </div>
         </div>
 
-        {/* Captured ID card — full image + OCR detail, shown only when available */}
+        {/* Captured ID card — image only. OCR/match-ratio columns removed;
+            admins cross-check the photo against the registered name
+            manually during review. */}
         {attempt.id_card_path && (
           <div className="bg-white border border-slate-200 rounded-sm p-5 mb-6 grid md:grid-cols-3 gap-5" data-testid="id-card-section">
             <div className="md:col-span-1">
@@ -189,44 +191,20 @@ export default function AdminAttemptGrade() {
               />
             </div>
             <div className="md:col-span-2">
-              <Overline>OCR result</Overline>
+              <Overline>Registered candidate</Overline>
               <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
                 <div>
-                  <dt className="text-xs tracking-wider uppercase text-slate-500">Registered name</dt>
+                  <dt className="text-xs tracking-wider uppercase text-slate-500">Name on invite</dt>
                   <dd className="font-mono text-[#0A2540] font-bold mt-0.5">{attempt.student_name || "—"}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs tracking-wider uppercase text-slate-500">OCR'd name</dt>
-                  <dd className="font-mono text-[#0A2540] mt-0.5">{attempt.id_ocr?.name || "—"}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs tracking-wider uppercase text-slate-500">ID number</dt>
-                  <dd className="font-mono text-slate-700 mt-0.5">{attempt.id_ocr?.id_number || "—"}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs tracking-wider uppercase text-slate-500">Match ratio</dt>
-                  <dd className="mt-0.5">
-                    <span className={`font-mono font-bold ${attempt.id_ocr?.verified ? "text-green-700" : "text-red-600"}`}>
-                      {attempt.id_ocr?.match_ratio != null
-                        ? `${Math.round((attempt.id_ocr.match_ratio || 0) * 100)}%`
-                        : "—"}
-                    </span>
-                    <span className="text-xs text-slate-500 font-mono ml-1">
-                      (≥ {Math.round((attempt.id_ocr?.required_ratio || 0.75) * 100)}% required)
-                    </span>
-                  </dd>
+                  <dt className="text-xs tracking-wider uppercase text-slate-500">Email</dt>
+                  <dd className="font-mono text-slate-700 mt-0.5">{attempt.student_email || "—"}</dd>
                 </div>
               </dl>
-              {attempt.id_ocr?.raw && (
-                <details className="mt-4">
-                  <summary className="text-xs tracking-wider uppercase text-slate-500 cursor-pointer hover:text-slate-700">
-                    Raw OCR output
-                  </summary>
-                  <pre className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-sm text-[11px] font-mono text-slate-600 whitespace-pre-wrap overflow-x-auto">
-                    {attempt.id_ocr.raw}
-                  </pre>
-                </details>
-              )}
+              <div className="mt-4 text-xs text-slate-500 font-mono leading-relaxed">
+                Visually verify that the photo and name on the captured ID match the registered candidate above.
+              </div>
             </div>
           </div>
         )}

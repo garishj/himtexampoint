@@ -846,8 +846,6 @@ export default function LiveTest() {
                 <StartStep n="4" text={<>Click the blue <b>"Share"</b> button at the bottom-right. <span className="text-red-600 font-bold">If you don't click the preview first, "Share" stays grey.</span></>} />
               </>
             )}
-            <StartStep n={on("screen_recording") ? "5" : "2"} text={<>Your webcam + mic are already running from pre-flight — <b>no second prompt</b>.</>} />
-            <StartStep n={on("screen_recording") ? "6" : "3"} text={<>Answers are transcribed <b>live</b> on this page (offline Web Speech API).</>} />
           </ol>
 
           <div className="mt-8 text-center">
@@ -859,7 +857,7 @@ export default function LiveTest() {
               <Mic size={18} className="mr-2" /> Start Examination
             </Button>
             <div className="mt-4 text-xs text-slate-500 font-mono">
-              Recording: session webcam + mic is already active since pre-flight.
+              Recording: session webcam + mic is already active since pre-test.
             </div>
           </div>
         </div>

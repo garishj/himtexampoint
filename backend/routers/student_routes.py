@@ -1,6 +1,4 @@
 """Student-facing endpoints: verify, attempt lifecycle, uploads, proctoring events."""
-import base64
-import difflib
 import json
 import os
 import re
@@ -10,8 +8,6 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile
-
-from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
 
 from core import (
     db, logger, EMERGENT_KEY,
@@ -203,7 +199,10 @@ async def get_attempt_student(attempt_id: str, student=Depends(require_student))
     test = await db.tests.find_one({"id": a["test_id"]}, {"_id": 0})
     pc = (test or {}).get("proctoring_config") or {}
     id_ocr = a.get("id_ocr") or {}
-    id_ok = (not pc.get("id_ocr", True)) or bool(id_ocr.get("verified"))
+    # Capture-only flow: any captured ID is sufficient to unlock the test.
+    # We no longer gate on OCR name-matching — admins still see the captured
+    # ID image in the grading view and can flag manually.
+    id_ok = (not pc.get("id_ocr", True)) or bool(id_ocr.get("verified")) or bool(a.get("id_card_path"))
 
     if id_ok:
         qs = await db.questions.find(
@@ -218,64 +217,33 @@ async def get_attempt_student(attempt_id: str, student=Depends(require_student))
     return a
 
 
-# ---------- ID card OCR ----------
+# ---------- ID card (capture-only, no OCR verification) ----------
 @router.post("/student/attempt/{attempt_id}/id-card")
 async def upload_id_card(attempt_id: str, file: UploadFile = File(...), student=Depends(require_student)):
+    """Captures the candidate's ID card photo as proctoring evidence.
+    OCR/name-matching was removed — admins see the raw image in the grading
+    view and can flag discrepancies manually. This keeps the pre-test flow
+    fast (no 30–45s GPT-4o OCR wait) and eliminates false-rejects caused by
+    poor lighting / blurry IDs that were blocking real candidates."""
     a = await db.attempts.find_one({"id": attempt_id, "token_id": student["sub"]})
     if not a:
         raise HTTPException(404, "Attempt not found")
     rec = await save_upload(file, "id-cards", attempt_id)
 
-    ocr_result = {"name": None, "id_number": None, "raw": None, "verified": False, "match_ratio": 0.0, "required_ratio": 0.75}
-    try:
-        data, _ = get_object(rec["storage_path"])
-        b64 = base64.b64encode(data).decode()
-        chat = LlmChat(
-            api_key=EMERGENT_KEY,
-            session_id=f"ocr-{attempt_id}",
-            system_message="You are an OCR assistant. Extract student ID card details and return JSON only.",
-        ).with_model("openai", "gpt-4o")
-        msg = UserMessage(
-            text=(
-                "Extract the student's full name and ID/roll number from this ID card image. "
-                "Return strict JSON: {\"name\": \"...\", \"id_number\": \"...\", \"notes\": \"...\"}. "
-                "If not visible, use null."
-            ),
-            file_contents=[ImageContent(image_base64=b64)],
-        )
-
-        def _ocr_sync():
-            return _asyncio.run(_asyncio.wait_for(chat.send_message(msg), timeout=45))
-
-        out = await _asyncio.to_thread(_ocr_sync)
-        ocr_result["raw"] = out
-        m = re.search(r"\{.*\}", out, re.DOTALL)
-        if m:
-            parsed = json.loads(m.group(0))
-            ocr_result["name"] = parsed.get("name")
-            ocr_result["id_number"] = parsed.get("id_number")
-            if ocr_result["name"] and a.get("student_name"):
-                def _norm(s: str) -> str:
-                    return re.sub(r"[^a-z ]", "", (s or "").lower()).strip()
-                ocr_norm = _norm(ocr_result["name"])
-                exp_norm = _norm(a["student_name"])
-                full_ratio = difflib.SequenceMatcher(None, ocr_norm, exp_norm).ratio()
-                ocr_sorted = " ".join(sorted(ocr_norm.split()))
-                exp_sorted = " ".join(sorted(exp_norm.split()))
-                sorted_ratio = difflib.SequenceMatcher(None, ocr_sorted, exp_sorted).ratio()
-                ratio = round(max(full_ratio, sorted_ratio), 3)
-                ocr_result["match_ratio"] = ratio
-                ocr_result["verified"] = ratio >= 0.75
-                ocr_result["expected_name"] = a["student_name"]
-    except Exception as e:
-        logger.error(f"OCR failed: {e}")
-        ocr_result["error"] = str(e)
+    # `verified=True` keeps the gate open (any captured image is accepted).
+    # Admins can still cross-check the stored image during grading.
+    id_record = {
+        "captured_only": True,
+        "verified": True,
+        "name": None,
+        "id_number": None,
+    }
 
     await db.attempts.update_one(
         {"id": attempt_id},
-        {"$set": {"id_card_path": rec["storage_path"], "id_ocr": ocr_result}},
+        {"$set": {"id_card_path": rec["storage_path"], "id_ocr": id_record}},
     )
-    return {"file": rec, "ocr": ocr_result}
+    return {"file": rec, "ocr": id_record}
 
 
 @router.post("/student/attempt/{attempt_id}/env-scan")

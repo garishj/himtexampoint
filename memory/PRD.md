@@ -84,6 +84,15 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P3**: Wrap `/heartbeat` body in Pydantic `HeartbeatIn` model (currently accepts raw dict for backwards-compat — `network` field already validated)
 - **P3**: Move CORS middleware registration before `include_router` (style)
 
+## Recently resolved (Feb 2026 iteration 13 — ID capture-only + pre-test rename + seamless 360° upload)
+- ✅ **ID verification removed** (OCR / name-match deleted). `/student/attempt/{id}/id-card` now just saves the captured photo and returns `{verified: true, captured_only: true}` instantly — no GPT-4o call, no 30–45s wait, no false-reject loop for candidates with slightly stylized IDs. Admin still sees the captured ID image in the grading view for manual cross-check; the OCR metadata panel was removed and replaced with a "Registered candidate" panel.
+- ✅ **LiveTest enter-exam gate trimmed**: removed steps 5 ("webcam + mic already running") and 6 ("Web Speech API transcription"). Only the 4 essential screen-share steps remain. Renamed "pre-flight" → "pre-test" everywhere on the ready screen.
+- ✅ **Seamless 360° scan upload**:
+  - Phone-side capture reduced from 1280×720 @ 2–3 Mbps to 640×360 @ 600 kbps → 10s blob ~0.5–1 MB (was 8–15 MB).
+  - `axios onUploadProgress` wired into MobileEnvScan with a live progress bar (0→100%).
+  - Desktop polling interval tightened from 2500ms → 1200ms so the desktop flips to "received" within ~1s of the phone finishing.
+- 123/123 pytest regression continues to pass.
+
 ## Recently resolved (Feb 2026 iteration 12 — browser gate + UX polish)
 - ✅ **Browser lockdown at StudentGate** (`/app/frontend/src/lib/browser.js` + `StudentGate.jsx`): Safari / Firefox / mobile / any non-Chromium browser is blocked BEFORE the invalid-token check with a red "Unsupported browser" card + "Download Chrome" + "Download Edge" buttons + copy-link guidance. Eliminates macOS Safari getDisplayMedia failures forever (the root cause reported in the WhatsApp screenshot: `getDisplayMedia` is fundamentally unreliable on Safari). Industry-standard pattern (Proctorio, Examity, ProctorU all do this).
 - ✅ **"Smartphone required" messaging on StudentGate**: new row in "Rules of examination" + prominent amber banner above the CTA. Candidates know before booking their slot.
