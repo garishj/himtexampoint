@@ -8,32 +8,30 @@ export async function getCamMicStream() {
 }
 
 export async function getScreenStream() {
-  // Strongly prefer the *entire* monitor. Chrome honors `displaySurface: "monitor"`
-  // as a preselected default; `monitorTypeSurfaces: "include"` + the exclude hints
-  // push the OS picker to surface the monitor option first and de-emphasise
-  // tab / window picks so candidates don't accidentally share only the test tab.
+  // IMPORTANT: use the minimal, maximally-compatible getDisplayMedia call.
+  //
+  // Why: Previously we passed `displaySurface: "monitor"` + experimental
+  // Chrome-only hints (`monitorTypeSurfaces`, `selfBrowserSurface`,
+  // `surfaceSwitching`, `systemAudio`). On macOS Chrome these ARE observed
+  // to keep the native picker's "Share" button permanently greyed-out when
+  // the candidate's display config is anything non-trivial — Sidecar iPad,
+  // AirPlay receiver, mirrored external display, or secondary monitor.
+  // The picker renders, the preview shows, but Chrome can't satisfy the
+  // hard constraint + refuses to enable Share. We saw this exact failure
+  // with a real candidate (Kirtan S Vakil, Apr 2026 WhatsApp report).
+  //
+  // The post-check below still enforces the "entire screen" rule so
+  // candidates can't cheat by sharing only a tab or single window.
   const stream = await navigator.mediaDevices.getDisplayMedia({
-    video: {
-      frameRate: { ideal: 10 },
-      displaySurface: "monitor",
-    },
+    video: { frameRate: { ideal: 10 } },
     audio: false,
-    monitorTypeSurfaces: "include",
-    selfBrowserSurface: "exclude",
-    surfaceSwitching: "exclude",
-    systemAudio: "exclude",
   });
-  // Post-check: if the user still picked a tab or a single window, stop the
-  // stream and reject so the caller can re-prompt. This enforces the "entire
-  // screen" rule the proctoring system depends on (can't hide cheat windows).
   const track = stream.getVideoTracks()[0];
   const settings = (track && track.getSettings && track.getSettings()) || {};
   const surface = settings.displaySurface;
-  // Post-check: only reject when we have POSITIVE evidence the candidate
-  // picked a tab or a single window. Some Chromium builds and Firefox return
-  // `undefined` or `"screen"` even for full-monitor picks, and rejecting
-  // those false-positives locked real candidates out of the exam after they
-  // HAD shared the entire screen.
+  // Only reject when we have POSITIVE evidence the candidate picked a tab
+  // or a single window. Some Chromium builds and Firefox return `undefined`
+  // or `"screen"` even for full-monitor picks.
   if (surface === "browser" || surface === "window") {
     stream.getTracks().forEach((t) => t.stop());
     const err = new Error("SCREEN_NOT_MONITOR");

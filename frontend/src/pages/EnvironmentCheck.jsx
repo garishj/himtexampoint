@@ -6,7 +6,8 @@ import { setSessionCamStream, startSessionWebcamRecording, hasSessionWebcamRecor
 import { Button } from "../components/ui/button";
 import { Logo, Overline } from "../components/himt/Primitives";
 import { toast } from "sonner";
-import { Camera, IdCard, Rotate3D, CheckCircle2, ArrowRight, Upload, RefreshCw, Loader2 } from "lucide-react";
+import { Camera, IdCard, Rotate3D, CheckCircle2, ArrowRight, Upload, RefreshCw, Loader2, Monitor, HelpCircle } from "lucide-react";
+import { getScreenStream, stopAllTracks } from "../lib/media";
 
 const DIRECTIONS = ["Front", "Left", "Right", "Behind"];
 
@@ -28,6 +29,14 @@ export default function EnvironmentCheck() {
   const [handoffToken, setHandoffToken] = useState(null);
   const [qrUrl, setQrUrl] = useState(null);
   const [phoneReceived, setPhoneReceived] = useState(false);
+  // Screen-share capability probe: verifies the candidate's OS/browser can
+  // actually complete a getDisplayMedia handshake BEFORE they commit to the
+  // exam. Catches the "Share button stays grey" macOS/Sidecar class of bugs
+  // (reported by candidate Kirtan S Vakil, Apr 2026) early — when the
+  // candidate still has time to fix System Settings and restart Chrome.
+  const [screenProbeStatus, setScreenProbeStatus] = useState("idle"); // idle | probing | ok | failed
+  const [screenProbeError, setScreenProbeError] = useState(null);
+  const [showMacOsHelp, setShowMacOsHelp] = useState(false);
   const pollRef = useRef(null);
   const videoRef = useRef(null);
   const idVideoRef = useRef(null);
@@ -86,6 +95,10 @@ export default function EnvironmentCheck() {
   const pc = test?.proctoring_config || {};
   const requireId = pc.id_ocr !== false;
   const requireEnvScan = pc.env_scan_360 !== false;
+  // Screen-share probe is only required when the test has screen_recording
+  // enabled. Defaults to true (legacy behaviour) unless explicitly off.
+  const requireScreenProbe = pc.screen_recording !== false;
+  const isMacOs = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || "");
 
   const enableCam = async () => {
     try {
@@ -245,7 +258,56 @@ export default function EnvironmentCheck() {
     try { if (idPreviewUrl) URL.revokeObjectURL(idPreviewUrl); } catch (e) { /* noop */ }
   }, [idPreviewUrl]);
   const idOk = !requireId || idUploaded;
-  const canProceed = camOk && idOk && allEnvDone;
+  const screenOk = !requireScreenProbe || screenProbeStatus === "ok";
+  const canProceed = camOk && idOk && allEnvDone && screenOk;
+
+  const runScreenProbe = async () => {
+    setScreenProbeStatus("probing");
+    setScreenProbeError(null);
+    let probeStream = null;
+    // Hard timeout: if the user clicks Share but nothing happens (the
+    // macOS-grey-Share bug), getDisplayMedia hangs indefinitely. We surface
+    // a macOS help modal after 25s so the candidate isn't stuck.
+    const timeoutHandle = setTimeout(() => {
+      setScreenProbeStatus("failed");
+      setScreenProbeError(
+        isMacOs
+          ? "Timed out waiting for the Share button. On macOS this usually means Chrome needs Screen Recording permission — see the steps below."
+          : "Timed out waiting for you to pick a screen."
+      );
+      if (isMacOs) setShowMacOsHelp(true);
+    }, 25_000);
+    try {
+      probeStream = await getScreenStream();
+      clearTimeout(timeoutHandle);
+      // Immediately stop — we only needed proof of capability.
+      stopAllTracks(probeStream);
+      setScreenProbeStatus("ok");
+      toast.success("Screen sharing verified. You can proceed to the test.");
+    } catch (err) {
+      clearTimeout(timeoutHandle);
+      stopAllTracks(probeStream);
+      const errName = err?.name || "";
+      const errMsg = err?.message || "";
+      setScreenProbeStatus("failed");
+      // Classify the failure so we can offer the right recovery path.
+      if (errName === "ScreenSurfaceError") {
+        setScreenProbeError("You picked a tab or a single window. Please click Retry and choose Entire Screen.");
+      } else if (errName === "NotAllowedError") {
+        setScreenProbeError(
+          isMacOs
+            ? "Screen sharing was blocked. On macOS: open System Settings → Privacy & Security → Screen Recording → enable Chrome → quit & reopen Chrome → Retry."
+            : "You cancelled or blocked screen sharing. Please click Retry and allow it."
+        );
+        if (isMacOs) setShowMacOsHelp(true);
+      } else if (errName === "NotFoundError" || errName === "NotReadableError") {
+        setScreenProbeError("Your OS couldn't deliver the screen pixels. On macOS this usually means Chrome lacks Screen Recording permission in System Settings.");
+        if (isMacOs) setShowMacOsHelp(true);
+      } else {
+        setScreenProbeError(errMsg || "Screen sharing failed. Please retry.");
+      }
+    }
+  };
 
   const proceed = () => {
     // IMPORTANT: do NOT stop the stream — it is stored in sessionMedia and
@@ -280,7 +342,7 @@ export default function EnvironmentCheck() {
             done={camOk}
             testid="step-camera"
             isActive={!camOk}
-            nextLabel={requireId ? "Verify your identity" : requireEnvScan ? "360° room scan" : "Enter test"}
+            nextLabel={requireId ? "Capture your ID card" : requireEnvScan ? "360° room scan" : requireScreenProbe ? "Test screen sharing" : "Enter test"}
           >
             <div className="bg-black aspect-video rounded-sm overflow-hidden">
               <video ref={mainVideoRefCb} muted playsInline autoPlay className="w-full h-full object-cover" data-testid="env-webcam-preview" />
@@ -315,7 +377,7 @@ export default function EnvironmentCheck() {
               testid="step-id"
               disabled={!camOk}
               isActive={camOk && !idUploaded}
-              nextLabel={requireEnvScan ? "360° room scan (phone QR)" : "Enter test"}
+              nextLabel={requireEnvScan ? "360° room scan (phone QR)" : requireScreenProbe ? "Test screen sharing" : "Enter test"}
             >
             <div className="space-y-3">
               {/* Live framing preview with dashed overlay */}
@@ -427,7 +489,7 @@ export default function EnvironmentCheck() {
               testid="step-360"
               disabled={!camOk}
               isActive={camOk && (!requireId || idUploaded) && !allEnvDone}
-              nextLabel="Enter the test"
+              nextLabel={requireScreenProbe ? "Test screen sharing" : "Enter the test"}
             >
             <div className="flex items-center gap-2 mb-4 p-2.5 bg-amber-50 border border-amber-300 rounded-sm text-xs font-mono text-amber-900">
               <span className="h-2 w-2 rounded-full bg-amber-500" />
@@ -477,7 +539,68 @@ export default function EnvironmentCheck() {
               </div>
           </Step>
           )}
+
+          {/* Screen-share probe — catches the macOS Sidecar/permission class
+              of failures BEFORE the candidate commits to the exam. If this
+              step passes, the live-test Share click will too. */}
+          {requireScreenProbe && (
+            <Step
+              number={requireId && requireEnvScan ? "04" : requireId || requireEnvScan ? "03" : "02"}
+              icon={Monitor}
+              title="Test screen sharing"
+              done={screenProbeStatus === "ok"}
+              testid="step-screen"
+              disabled={!camOk || (requireEnvScan && !phoneReceived) || (requireId && !idUploaded)}
+              isActive={camOk && idOk && allEnvDone && screenProbeStatus !== "ok"}
+              nextLabel="Enter the test"
+            >
+              <p className="text-sm text-slate-700">
+                Click below to run a quick screen-share dry-run. Your browser will open the same dialog you'll see on the exam — pick <b>Entire Screen</b> and click <b>Share</b>. The capture stops immediately; we only need to prove your OS can deliver the pixels.
+              </p>
+
+              {isMacOs && (
+                <div className="mt-4 p-3 bg-amber-50 border border-amber-300 rounded-sm text-xs font-mono text-amber-900">
+                  <b>macOS detected.</b> If the <b>Share</b> button stays grey, you need to grant <b>Screen Recording</b> permission:{" "}
+                  <button
+                    type="button"
+                    className="underline font-bold hover:text-amber-700"
+                    onClick={() => setShowMacOsHelp(true)}
+                    data-testid="macos-help-link"
+                  >
+                    show instructions
+                  </button>
+                </div>
+              )}
+
+              {screenProbeStatus === "failed" && screenProbeError && (
+                <div className="mt-4 p-3 bg-red-50 border border-red-300 rounded-sm text-sm text-red-800" data-testid="screen-probe-error">
+                  {screenProbeError}
+                </div>
+              )}
+
+              {screenProbeStatus === "ok" ? (
+                <div className="mt-4 flex items-center gap-2 text-sm text-green-700 font-bold">
+                  <CheckCircle2 size={16} /> Screen sharing verified — your OS is correctly configured.
+                </div>
+              ) : (
+                <Button
+                  onClick={runScreenProbe}
+                  disabled={!camOk || screenProbeStatus === "probing"}
+                  className="mt-4 w-full bg-[#2563EB] text-white rounded-sm"
+                  data-testid="screen-probe-btn"
+                >
+                  {screenProbeStatus === "probing"
+                    ? <><Loader2 size={14} className="mr-1 animate-spin" /> Waiting for you to pick a screen…</>
+                    : <><Monitor size={14} className="mr-1" /> {screenProbeStatus === "failed" ? "Retry screen test" : "Run screen-share test"}</>}
+                </Button>
+              )}
+            </Step>
+          )}
         </div>
+
+        {showMacOsHelp && (
+          <MacOsScreenHelp onClose={() => setShowMacOsHelp(false)} />
+        )}
 
         <div className="mt-12 p-8 bg-[#0A2540] rounded-sm flex items-center justify-between text-white">
           <div>
@@ -532,6 +655,64 @@ function Step({ number, icon: Icon, title, done, children, disabled, testid, nex
           <span className="text-[#2563EB]">Next: {nextLabel}</span>
         </div>
       )}
+    </div>
+  );
+}
+
+
+// macOS-specific help overlay shown when the screen-share probe hangs or
+// rejects. Walks the candidate through the exact System Settings pane they
+// need to open so they can self-serve the fix without contacting support.
+function MacOsScreenHelp({ onClose }) {
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/60 grid place-items-center p-4"
+      onClick={onClose}
+      data-testid="macos-help-modal"
+    >
+      <div
+        className="bg-white max-w-xl w-full rounded-sm p-8 relative"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          onClick={onClose}
+          className="absolute top-3 right-4 text-slate-400 hover:text-slate-700 text-2xl leading-none"
+          data-testid="macos-help-close"
+        >
+          ×
+        </button>
+        <div className="flex items-center gap-3">
+          <HelpCircle size={28} className="text-[#2563EB]" />
+          <h2 className="font-display font-black tracking-tight text-2xl text-[#0A2540]">
+            macOS: enable Screen Recording for Chrome
+          </h2>
+        </div>
+        <p className="text-sm text-slate-600 mt-3">
+          If the Share button stays grey or nothing happens after you click it, macOS is blocking the pixel stream. Follow these steps exactly:
+        </p>
+        <ol className="mt-5 space-y-3 text-sm text-slate-800 list-decimal pl-6">
+          <li>Open <b>Apple menu</b> (🍎 top-left) → <b>System Settings</b>.</li>
+          <li>In the sidebar, click <b>Privacy & Security</b>.</li>
+          <li>Scroll down and click <b>Screen Recording</b>.</li>
+          <li>
+            Find <b>Google Chrome</b> in the list and <b>turn the toggle ON</b>. If Chrome isn't listed, click the <b>+</b> button, navigate to <code className="bg-slate-100 px-1 rounded">Applications → Google Chrome</code>, and add it.
+          </li>
+          <li>
+            macOS will prompt: <i>"Google Chrome must quit and reopen"</i> — click <b>Quit &amp; Reopen</b> (this step is mandatory, the toggle does nothing until Chrome fully restarts).
+          </li>
+          <li>After Chrome reopens, come back to this exam link and click <b>Retry screen test</b>.</li>
+        </ol>
+        <div className="mt-6 p-3 bg-amber-50 border border-amber-300 rounded-sm text-xs font-mono text-amber-900">
+          <b>Common gotcha:</b> if you have <b>Sidecar</b> (iPad as Mac display), <b>AirPlay receiver</b>, or <b>display mirroring</b> on, disconnect those before retrying. Chrome sometimes can't share virtual displays.
+        </div>
+        <button
+          onClick={onClose}
+          className="mt-6 w-full bg-[#0A2540] text-white rounded-sm py-3 font-bold"
+          data-testid="macos-help-done"
+        >
+          Got it — I'll try again
+        </button>
+      </div>
     </div>
   );
 }

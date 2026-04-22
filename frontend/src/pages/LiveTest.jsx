@@ -821,6 +821,7 @@ export default function LiveTest() {
   }
 
   if (phase === "ready") {
+    const isMacOs = /Mac|iPhone|iPad/.test(navigator.platform || "");
     return (
       <div className="min-h-screen bg-white grid place-items-center px-6 py-10">
         <div className="max-w-2xl w-full">
@@ -833,6 +834,18 @@ export default function LiveTest() {
               Follow the steps below in order. A <b>full-screen share dialog will appear</b> after you tap Start Examination.
             </p>
           </div>
+
+          {/* macOS callout — reminds candidates they need System Settings →
+              Screen Recording permission granted + Chrome restarted. Shown
+              only when the OS is macOS. */}
+          {isMacOs && on("screen_recording") && (
+            <div
+              className="mt-6 p-4 bg-amber-50 border-l-4 border-amber-400 rounded-sm text-sm text-amber-900"
+              data-testid="macos-reminder"
+            >
+              <b>macOS candidates:</b> if your <b>Share</b> button stays grey, macOS needs Chrome to have <b>Screen Recording</b> permission. Open <b>System Settings → Privacy &amp; Security → Screen Recording</b> and enable Google Chrome — then <b>quit &amp; reopen Chrome</b> (the toggle only takes effect after a full restart). Also disconnect Sidecar / AirPlay / mirrored displays first.
+            </div>
+          )}
 
           {/* Step-by-step enter-exam flow with arrow markers — addresses the
               Windows-Chrome confusion where candidates didn't click the

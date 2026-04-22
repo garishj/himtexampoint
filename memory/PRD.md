@@ -84,6 +84,12 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P3**: Wrap `/heartbeat` body in Pydantic `HeartbeatIn` model (currently accepts raw dict for backwards-compat — `network` field already validated)
 - **P3**: Move CORS middleware registration before `include_router` (style)
 
+## Recently resolved (Feb 2026 iteration 14 — macOS Chrome screen-share fix)
+- ✅ **Root-cause fix**: `getScreenStream()` in `/app/frontend/src/lib/media.js` was sending 4 experimental Chromium-only constraints (`displaySurface: "monitor"`, `monitorTypeSurfaces`, `selfBrowserSurface`, `surfaceSwitching`, `systemAudio`) that caused macOS Chrome to keep the native picker's "Share" button permanently greyed-out on candidates with Sidecar iPad, AirPlay receivers, mirrored displays, or secondary monitors. Simplified to a minimal `{video: {frameRate: {ideal: 10}}, audio: false}` call; kept the "entire screen" enforcement via post-track-settings check. Reported by real candidate Kirtan S Vakil, resolved.
+- ✅ **Pre-test screen-share capability probe** (`EnvironmentCheck.jsx` Step 03/04 "Test screen sharing"): candidate runs a one-click dry-run that calls `getDisplayMedia()` and stops the stream immediately. If it fails, a 25s hard-timeout surfaces a **macOS Help Modal** (`MacOsScreenHelp`) with illustrated System Settings → Privacy → Screen Recording instructions + Sidecar/AirPlay disclaimer. This catches the issue BEFORE the candidate commits to the exam.
+- ✅ **macOS reminder banner** on LiveTest ready screen (only shown when `navigator.platform` matches Mac/iPhone/iPad + screen_recording enabled) telling candidates to verify Screen Recording permission and quit/reopen Chrome.
+- 123/123 backend pytest still green.
+
 ## Recently resolved (Feb 2026 iteration 13 — ID capture-only + pre-test rename + seamless 360° upload)
 - ✅ **ID verification removed** (OCR / name-match deleted). `/student/attempt/{id}/id-card` now just saves the captured photo and returns `{verified: true, captured_only: true}` instantly — no GPT-4o call, no 30–45s wait, no false-reject loop for candidates with slightly stylized IDs. Admin still sees the captured ID image in the grading view for manual cross-check; the OCR metadata panel was removed and replaced with a "Registered candidate" panel.
 - ✅ **LiveTest enter-exam gate trimmed**: removed steps 5 ("webcam + mic already running") and 6 ("Web Speech API transcription"). Only the 4 essential screen-share steps remain. Renamed "pre-flight" → "pre-test" everywhere on the ready screen.
