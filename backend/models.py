@@ -95,6 +95,10 @@ class HumanGradeIn(BaseModel):
     feedback: Optional[dict] = None  # {answer_id: text}
 
 
+class DisqualifyIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+
+
 class ProctoringEventIn(BaseModel):
     type: Literal["tab_switch", "gaze_away", "secondary_voice", "virtual_camera", "fullscreen_exit", "window_blur"]
     severity: Literal["low", "medium", "high"] = "medium"

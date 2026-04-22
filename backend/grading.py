@@ -183,6 +183,7 @@ async def build_live_progress(test_id: str) -> dict:
             "id_verified": (a.get("id_ocr") or {}).get("verified", False),
             "started_at": started,
             "last_activity_at": last,
+            "network": a.get("network"),
         })
     return {
         "test_id": test_id,

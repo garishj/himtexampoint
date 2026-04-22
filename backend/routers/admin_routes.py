@@ -10,6 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Qu
 from core import db, now_iso, hash_pwd, check_pwd, make_token, require_admin
 from models import (
     AdminLoginIn, TestIn, TestPatchIn, QuestionBankIn, QuestionIn, InviteIn, HumanGradeIn,
+    DisqualifyIn,
 )
 from grading import grade_attempt_task, build_live_progress
 from student_instructions import STUDENT_INSTRUCTIONS_HTML
@@ -527,9 +528,51 @@ async def regrade_ai(attempt_id: str, background_tasks: BackgroundTasks, admin=D
     return {"ok": True, "status": "grading"}
 
 
+@router.post("/admin/attempts/{attempt_id}/disqualify")
+async def disqualify_attempt(attempt_id: str, body: DisqualifyIn, admin=Depends(require_admin)):
+    """Mark a candidate as disqualified (cheating detected during review).
+    DQ attempts are forced to the bottom of the ranksheet with a red DQ badge.
+    Existing scores are preserved — admin can reinstate later if needed."""
+    res = await db.attempts.update_one(
+        {"id": attempt_id},
+        {"$set": {
+            "disqualified": True,
+            "disqualified_at": now_iso(),
+            "disqualified_by": admin["id"],
+            "disqualified_by_email": admin.get("email"),
+            "disqualified_reason": body.reason.strip(),
+        }},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+
+
+@router.post("/admin/attempts/{attempt_id}/reinstate")
+async def reinstate_attempt(attempt_id: str, admin=Depends(require_admin)):
+    """Undo disqualification. Clears all DQ fields so the candidate is
+    re-ranked normally on the next ranksheet refresh."""
+    res = await db.attempts.update_one(
+        {"id": attempt_id},
+        {"$unset": {
+            "disqualified": "",
+            "disqualified_at": "",
+            "disqualified_by": "",
+            "disqualified_by_email": "",
+            "disqualified_reason": "",
+        }},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+
+
 @router.get("/admin/tests/{test_id}/ranksheet")
-async def ranksheet(test_id: str, admin=Depends(require_admin)):
-    attempts = await db.attempts.find({"test_id": test_id}, {"_id": 0}).to_list(500)
+async def ranksheet(test_id: str, batch: Optional[str] = None, admin=Depends(require_admin)):
+    q = {"test_id": test_id}
+    if batch:
+        q["batch"] = batch
+    attempts = await db.attempts.find(q, {"_id": 0}).to_list(500)
     sev_map = {"low": 1, "medium": 2, "high": 3}
     rows = []
     for a in attempts:
@@ -543,10 +586,12 @@ async def ranksheet(test_id: str, admin=Depends(require_admin)):
         if final is not None:
             penalty_pts = (final * integrity_penalty) / 100.0
             integrity_final = round(max(0.0, final - penalty_pts), 2)
+        dq = bool(a.get("disqualified"))
         rows.append({
             "attempt_id": a["id"],
             "student_name": a["student_name"],
             "email": a["student_email"],
+            "batch": a.get("batch"),
             "status": a["status"],
             "ai_score": a.get("ai_total_score"),
             "human_score": a.get("human_total_score"),
@@ -558,17 +603,178 @@ async def ranksheet(test_id: str, admin=Depends(require_admin)):
             "integrity_penalty_pct": round(integrity_penalty, 1),
             "integrity_adjusted_score": integrity_final,
             "submitted_at": a.get("submitted_at"),
+            "disqualified": dq,
+            "disqualified_reason": a.get("disqualified_reason") if dq else None,
+            "disqualified_at": a.get("disqualified_at") if dq else None,
+            "disqualified_by_email": a.get("disqualified_by_email") if dq else None,
         })
-    rows.sort(
-        key=lambda r: (
-            r["integrity_adjusted_score"] is not None,
-            r["integrity_adjusted_score"] if r["integrity_adjusted_score"] is not None else -1,
-        ),
-        reverse=True,
+    # Sort: NON-DQ first, ranked by integrity-adjusted score desc;
+    # DQ rows always at the bottom (stable order among themselves by name).
+    def sort_key(r):
+        dq_rank = 1 if r["disqualified"] else 0  # 0 first, 1 last
+        scored = 0 if r["integrity_adjusted_score"] is None else 1
+        score = r["integrity_adjusted_score"] if r["integrity_adjusted_score"] is not None else -1
+        # tuple sorted ascending -> invert score via negation for desc
+        return (dq_rank, -scored, -score, (r["student_name"] or "").lower())
+    rows.sort(key=sort_key)
+    rank_counter = 0
+    for r in rows:
+        if r["disqualified"] or r["integrity_adjusted_score"] is None:
+            r["rank"] = None
+        else:
+            rank_counter += 1
+            r["rank"] = rank_counter
+    return {"test_id": test_id, "batch": batch, "rows": rows}
+
+
+def _ranksheet_rows_sync(rows):
+    """Flatten rank-sheet rows into an export-friendly list of dicts
+    (shared by xlsx + pdf exports). Safe to call from sync code — caller
+    must first await `ranksheet(...)` to build the rows."""
+    out = []
+    for r in rows:
+        out.append({
+            "Rank": "DQ" if r.get("disqualified") else (f"#{r['rank']}" if r.get("rank") else "—"),
+            "Candidate": r.get("student_name") or "",
+            "Email": r.get("email") or "",
+            "Batch": r.get("batch") or "",
+            "AI Score": r.get("ai_score") if r.get("ai_score") is not None else "",
+            "Human Score": r.get("human_score") if r.get("human_score") is not None else "",
+            "Final": r.get("final_score") if r.get("final_score") is not None else "",
+            "Max": r.get("max_possible") or "",
+            "Severity": r.get("proctoring_severity_score") or 0,
+            "High Flags": r.get("proctoring_high_count") or 0,
+            "Penalty %": r.get("integrity_penalty_pct") or 0,
+            "Adjusted": r.get("integrity_adjusted_score") if r.get("integrity_adjusted_score") is not None else "",
+            "Status": "DISQUALIFIED" if r.get("disqualified") else (r.get("status") or ""),
+            "DQ Reason": r.get("disqualified_reason") or "",
+        })
+    return out
+
+
+@router.get("/admin/tests/{test_id}/ranksheet/export.xlsx")
+async def ranksheet_export_xlsx(test_id: str, batch: Optional[str] = None, admin=Depends(require_admin)):
+    """Excel export (openpyxl) — optional `batch` query for batch-wise report."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+
+    t = await db.tests.find_one({"id": test_id}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    sheet_data = await ranksheet(test_id, batch=batch, admin=admin)
+    flat = _ranksheet_rows_sync(sheet_data["rows"])
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = (batch or "All")[:30] or "Ranksheet"
+
+    # Title rows
+    ws.cell(row=1, column=1, value="HIMT — DNS Eligibility Rank Sheet").font = Font(size=14, bold=True, color="0A2540")
+    ws.cell(row=2, column=1, value=f"Test: {t.get('title', '')}").font = Font(size=11, bold=True)
+    ws.cell(row=3, column=1, value=f"Batch: {batch or 'All batches'}  •  Exported: {now_iso()}").font = Font(size=10, color="64748B")
+
+    headers = list(flat[0].keys()) if flat else [
+        "Rank", "Candidate", "Email", "Batch", "AI Score", "Human Score",
+        "Final", "Max", "Severity", "High Flags", "Penalty %", "Adjusted",
+        "Status", "DQ Reason",
+    ]
+    header_fill = PatternFill("solid", fgColor="0A2540")
+    header_font = Font(color="FFFFFF", bold=True)
+    for col_idx, h in enumerate(headers, start=1):
+        c = ws.cell(row=5, column=col_idx, value=h)
+        c.fill = header_fill
+        c.font = header_font
+        c.alignment = Alignment(horizontal="left", vertical="center")
+
+    dq_fill = PatternFill("solid", fgColor="FEE2E2")
+    for r_idx, row in enumerate(flat, start=6):
+        is_dq = row["Status"] == "DISQUALIFIED"
+        for c_idx, h in enumerate(headers, start=1):
+            c = ws.cell(row=r_idx, column=c_idx, value=row[h])
+            if is_dq:
+                c.fill = dq_fill
+                c.font = Font(color="991B1B", bold=(h == "Rank" or h == "Status"))
+
+    # Auto-size columns (naive)
+    widths = {
+        "Rank": 8, "Candidate": 28, "Email": 30, "Batch": 14,
+        "AI Score": 10, "Human Score": 12, "Final": 10, "Max": 8,
+        "Severity": 10, "High Flags": 10, "Penalty %": 10, "Adjusted": 10,
+        "Status": 16, "DQ Reason": 40,
+    }
+    for col_idx, h in enumerate(headers, start=1):
+        ws.column_dimensions[get_column_letter(col_idx)].width = widths.get(h, 14)
+    ws.freeze_panes = "A6"
+
+    buf = _io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    safe_title = "".join(c if c.isalnum() else "_" for c in t.get("title", "test"))[:40]
+    safe_batch = "".join(c if c.isalnum() else "_" for c in (batch or "all"))[:20]
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="himt_ranksheet_{safe_title}_{safe_batch}.xlsx"'},
     )
-    for i, r in enumerate(rows, 1):
-        r["rank"] = i if r["integrity_adjusted_score"] is not None else None
-    return {"test_id": test_id, "rows": rows}
+
+
+@router.get("/admin/tests/{test_id}/ranksheet/export.pdf")
+async def ranksheet_export_pdf(test_id: str, batch: Optional[str] = None, admin=Depends(require_admin)):
+    """Printable HTML ranksheet — served with Content-Disposition so the
+    admin can Save → Print → Save as PDF in any browser. This mirrors the
+    existing admin-manual + student-instructions download pattern and
+    avoids pulling in heavy PDF dependencies on the server."""
+    t = await db.tests.find_one({"id": test_id}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Test not found")
+    sheet_data = await ranksheet(test_id, batch=batch, admin=admin)
+    flat = _ranksheet_rows_sync(sheet_data["rows"])
+
+    rows_html = []
+    for r in flat:
+        is_dq = r["Status"] == "DISQUALIFIED"
+        cls = "dq" if is_dq else ""
+        cells = "".join(f"<td>{(v if v != '' else '—')}</td>" for v in r.values())
+        rows_html.append(f'<tr class="{cls}">{cells}</tr>')
+
+    safe_title = "".join(c if c.isalnum() else "_" for c in t.get("title", "test"))[:40]
+    safe_batch = "".join(c if c.isalnum() else "_" for c in (batch or "all"))[:20]
+    html = f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>HIMT Ranksheet — {t.get('title','')} — {batch or 'All'}</title>
+<style>
+  @page {{ size: A3 landscape; margin: 12mm; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; color: #0A2540; margin: 0; padding: 24px; }}
+  h1 {{ font-size: 22px; margin: 0 0 4px; letter-spacing: -0.02em; }}
+  .meta {{ color: #64748B; font-size: 12px; margin-bottom: 18px; font-family: ui-monospace, Menlo, monospace; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 11px; }}
+  th, td {{ padding: 8px 10px; border-bottom: 1px solid #E2E8F0; text-align: left; vertical-align: top; }}
+  th {{ background: #0A2540; color: #fff; font-size: 10px; text-transform: uppercase; letter-spacing: 0.12em; }}
+  tr.dq td {{ background: #FEE2E2; color: #991B1B; }}
+  tr.dq td:first-child {{ font-weight: 800; }}
+  .legend {{ margin-top: 18px; color: #64748B; font-size: 10px; font-family: ui-monospace, Menlo, monospace; }}
+  @media print {{ .no-print {{ display: none; }} }}
+</style></head>
+<body>
+  <h1>HIMT — DNS Eligibility Rank Sheet</h1>
+  <div class="meta">
+    Test: <b>{t.get('title','')}</b> &nbsp;·&nbsp; Batch: <b>{batch or 'All batches'}</b> &nbsp;·&nbsp; Exported: {now_iso()}<br>
+    Formula: Final = AI × 0.4 + Human × 0.6 · Integrity penalty = min(20%, severity × 1.5) · DQ rows are forced to the bottom.
+  </div>
+  <table>
+    <thead><tr>{"".join(f"<th>{h}</th>" for h in (list(flat[0].keys()) if flat else []))}</tr></thead>
+    <tbody>{"".join(rows_html)}</tbody>
+  </table>
+  <div class="legend">
+    Severity: low=1 · medium=2 · high=3 · Rank is sorted by integrity-adjusted score among non-disqualified candidates.
+  </div>
+  <script class="no-print">window.addEventListener('load', () => setTimeout(() => window.print(), 300));</script>
+</body></html>"""
+    return Response(
+        content=html,
+        media_type="text/html",
+        headers={"Content-Disposition": f'attachment; filename="himt_ranksheet_{safe_title}_{safe_batch}.html"'},
+    )
 
 
 # ---------- Admin docs + health ----------

@@ -8,7 +8,7 @@ import { Badge } from "../components/ui/badge";
 import { Logo, Overline, RecordingDot } from "../components/himt/Primitives";
 import { fmtIST, fmtISTTime } from "../lib/time";
 import { toast } from "sonner";
-import { ArrowLeft, Bot, UserCheck, Save, RefreshCw, Video, Monitor, ScanSearch, Image as ImageIcon, IdCard } from "lucide-react";
+import { ArrowLeft, Bot, UserCheck, Save, RefreshCw, Video, Monitor, ScanSearch, Image as ImageIcon, IdCard, Ban, Undo2 } from "lucide-react";
 
 export default function AdminAttemptGrade() {
   const { attemptId } = useParams();
@@ -55,6 +55,32 @@ export default function AdminAttemptGrade() {
     } catch (e) { toast.error("Failed"); }
   };
 
+  const disqualify = async () => {
+    const reason = window.prompt(
+      `Disqualify ${attempt?.student_name}?\n\nEnter a reason (stays on the record and shows on the rank sheet):`,
+      ""
+    );
+    if (!reason || reason.trim().length < 3) return;
+    try {
+      await adminApi().post(`/admin/attempts/${attemptId}/disqualify`, { reason: reason.trim() });
+      toast.success(`${attempt.student_name} disqualified.`);
+      await load();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Disqualify failed");
+    }
+  };
+
+  const reinstate = async () => {
+    if (!window.confirm(`Reinstate ${attempt?.student_name}? Their rank will be restored.`)) return;
+    try {
+      await adminApi().post(`/admin/attempts/${attemptId}/reinstate`);
+      toast.success(`${attempt.student_name} reinstated.`);
+      await load();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Reinstate failed");
+    }
+  };
+
   if (!attempt) return <div className="p-10 text-slate-500">Loading attempt…</div>;
 
   return (
@@ -71,6 +97,25 @@ export default function AdminAttemptGrade() {
             <Button variant="outline" size="sm" onClick={regrade} className="rounded-sm" data-testid="regrade-ai-btn">
               <RefreshCw size={14} className="mr-1" /> Re-run AI Grading
             </Button>
+            {attempt.disqualified ? (
+              <Button
+                variant="outline" size="sm"
+                onClick={reinstate}
+                className="rounded-sm border-slate-300"
+                data-testid="reinstate-candidate-btn"
+              >
+                <Undo2 size={14} className="mr-1" /> Reinstate
+              </Button>
+            ) : (
+              <Button
+                variant="outline" size="sm"
+                onClick={disqualify}
+                className="rounded-sm border-red-400 text-red-600 hover:bg-red-50"
+                data-testid="disqualify-candidate-btn"
+              >
+                <Ban size={14} className="mr-1" /> Disqualify
+              </Button>
+            )}
             <Button onClick={saveGrade} disabled={saving} className="bg-[#0A2540] text-white rounded-sm" data-testid="save-grade-btn">
               <Save size={14} className="mr-1" /> {saving ? "Saving..." : "Save Human Grade"}
             </Button>
@@ -79,6 +124,27 @@ export default function AdminAttemptGrade() {
       </header>
 
       <main className="max-w-[1600px] mx-auto px-6 lg:px-10 py-8">
+        {attempt.disqualified && (
+          <div
+            className="bg-red-600 text-white rounded-sm p-5 mb-6 flex items-start gap-4"
+            data-testid="dq-banner"
+          >
+            <Ban size={28} className="shrink-0 mt-0.5" />
+            <div>
+              <div className="font-display font-black text-xl tracking-tight">Candidate disqualified</div>
+              <div className="font-mono text-sm mt-1 opacity-90">
+                Reason: <b>{attempt.disqualified_reason || "—"}</b>
+              </div>
+              <div className="font-mono text-[11px] mt-1 opacity-75">
+                By {attempt.disqualified_by_email || "admin"} · {fmtIST(attempt.disqualified_at)}
+              </div>
+              <div className="font-mono text-[11px] mt-1 opacity-75">
+                This candidate is forced to the bottom of the rank sheet. Scores are preserved but not ranked. Click "Reinstate" to undo.
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Candidate header */}
         <div className="bg-white border border-slate-200 rounded-sm p-6 mb-6 grid md:grid-cols-4 gap-6">
           <div>

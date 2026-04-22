@@ -20,7 +20,7 @@ import { toast } from "sonner";
 import {
   LogOut, Plus, ClipboardList, UsersRound, Trophy,
   Copy, Trash2, Pencil, Mail, Link as LinkIcon, Bot, Upload, Download,
-  CheckCircle2, Activity, ListChecks, Library, X,
+  CheckCircle2, Activity, ListChecks, Library, X, Wifi, WifiOff, Ban, FileSpreadsheet, FileText,
 } from "lucide-react";
 
 const emptyTest = {
@@ -294,7 +294,16 @@ export default function AdminDashboard() {
             <LiveMonitorPanel testId={activeTestId} />
           </TabsContent>
           <TabsContent value="rank">
-            <RanksheetPanel ranksheet={ranksheet} />
+            <RanksheetPanel
+              testId={activeTestId}
+              ranksheet={ranksheet}
+              activeTest={tests.find((x) => x.id === activeTestId)}
+              onReload={async () => {
+                if (!activeTestId) return;
+                const rs = await adminApi().get(`/admin/tests/${activeTestId}/ranksheet`);
+                setRanksheet(rs.data);
+              }}
+            />
           </TabsContent>
         </Tabs>
       </main>
@@ -1354,67 +1363,250 @@ function AttemptsPanel({ attempts, onOpen, onRefresh }) {
   );
 }
 
-function RanksheetPanel({ ranksheet }) {
-  if (!ranksheet || !ranksheet.rows?.length) return <EmptyState title="Rank sheet empty" desc="Grades will surface here after attempts are submitted & evaluated." />;
-  return (
-    <div className="mt-6 bg-white border border-slate-200 rounded-sm overflow-hidden" data-testid="ranksheet-table">
-      <div className="flex items-center justify-between p-5 border-b border-slate-200">
-        <div>
-          <Overline>DNS Eligibility Rank Sheet</Overline>
-          <div className="font-display font-black text-[#0A2540] text-2xl tracking-tight mt-1">
-            Formula: Final = AI × 0.4 + Human × 0.6 · Integrity penalty = min(20%, severity × 1.5)
-          </div>
-          <div className="text-xs font-mono text-slate-500 mt-1">
-            Severity: low=1 · medium=2 · high=3 · Rank is sorted by integrity-adjusted score.
-          </div>
-        </div>
+function RanksheetPanel({ testId, ranksheet: fallback, activeTest, onReload }) {
+  const [batch, setBatch] = useState("all");
+  const [data, setData] = useState(fallback || null);
+  const [loading, setLoading] = useState(false);
+
+  const batches = activeTest?.batches || [];
+
+  // Initial data comes from parent; switching batch re-fetches scoped view.
+  useEffect(() => { setData(fallback); }, [fallback]);
+
+  const refetch = async (b = batch) => {
+    if (!testId) return;
+    setLoading(true);
+    try {
+      const url = b && b !== "all"
+        ? `/admin/tests/${testId}/ranksheet?batch=${encodeURIComponent(b)}`
+        : `/admin/tests/${testId}/ranksheet`;
+      const rs = await adminApi().get(url);
+      setData(rs.data);
+    } catch (e) {
+      toast.error("Failed to load rank sheet");
+    } finally { setLoading(false); }
+  };
+
+  useEffect(() => {
+    if (batch === "all") { setData(fallback); return; }
+    refetch(batch);
+    /* eslint-disable-next-line */
+  }, [batch]);
+
+  const downloadFile = async (format) => {
+    if (!testId) return;
+    const token = localStorage.getItem("himt_admin_token");
+    const qs = new URLSearchParams();
+    if (batch && batch !== "all") qs.set("batch", batch);
+    const url = `${API}/admin/tests/${testId}/ranksheet/export.${format}?${qs.toString()}`;
+    try {
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = href;
+      const suffix = batch && batch !== "all" ? `_${batch}` : "";
+      a.download = `himt_ranksheet${suffix}.${format === "xlsx" ? "xlsx" : "html"}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(href), 2000);
+      if (format === "pdf") {
+        toast.success("Ranksheet downloaded. Open the file → your browser auto-prints → Save as PDF.");
+      } else {
+        toast.success("Excel ranksheet downloaded.");
+      }
+    } catch (e) {
+      toast.error("Download failed");
+    }
+  };
+
+  const disqualify = async (row) => {
+    const reason = window.prompt(
+      `Disqualify ${row.student_name}?\n\nEnter a reason (will appear on the ranksheet):`,
+      ""
+    );
+    if (!reason || reason.trim().length < 3) return;
+    try {
+      await adminApi().post(`/admin/attempts/${row.attempt_id}/disqualify`, { reason: reason.trim() });
+      toast.success(`${row.student_name} marked as disqualified.`);
+      await refetch();
+      if (onReload) onReload();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Disqualify failed");
+    }
+  };
+
+  const reinstate = async (row) => {
+    if (!window.confirm(`Reinstate ${row.student_name}? Their rank will be restored.`)) return;
+    try {
+      await adminApi().post(`/admin/attempts/${row.attempt_id}/reinstate`);
+      toast.success(`${row.student_name} reinstated.`);
+      await refetch();
+      if (onReload) onReload();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Reinstate failed");
+    }
+  };
+
+  if (!data || !data.rows?.length) {
+    return (
+      <div className="mt-6 space-y-4">
+        <RankToolbar
+          batch={batch} setBatch={setBatch} batches={batches}
+          onExportXlsx={() => downloadFile("xlsx")}
+          onExportPdf={() => downloadFile("pdf")}
+          disabled
+        />
+        <EmptyState title="Rank sheet empty" desc="Grades will surface here after attempts are submitted & evaluated." />
       </div>
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead className="w-16 font-mono">Rank</TableHead>
-            <TableHead>Candidate</TableHead>
-            <TableHead className="font-mono">AI</TableHead>
-            <TableHead className="font-mono">Human</TableHead>
-            <TableHead className="font-mono">Final</TableHead>
-            <TableHead className="font-mono">Max</TableHead>
-            <TableHead className="font-mono">Severity</TableHead>
-            <TableHead className="font-mono">Penalty</TableHead>
-            <TableHead className="font-mono">Adjusted</TableHead>
-            <TableHead>Status</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {ranksheet.rows.map((r) => (
-            <TableRow key={r.attempt_id} data-testid={`rank-row-${r.attempt_id}`}>
-              <TableCell className="font-mono font-black text-[#0A2540]">{r.rank ? `#${r.rank}` : "—"}</TableCell>
-              <TableCell>
-                <div className="font-bold text-[#0A2540]">{r.student_name}</div>
-                <div className="text-xs font-mono text-slate-500">{r.email}</div>
-              </TableCell>
-              <TableCell className="font-mono">{r.ai_score ?? "—"}</TableCell>
-              <TableCell className="font-mono">{r.human_score ?? "—"}</TableCell>
-              <TableCell className="font-mono">{r.final_score ?? "—"}</TableCell>
-              <TableCell className="font-mono text-slate-500">{r.max_possible}</TableCell>
-              <TableCell className="font-mono">
-                <span className={(r.proctoring_severity_score || 0) > 6 ? "text-red-600 font-bold" : (r.proctoring_severity_score || 0) > 0 ? "text-amber-600" : "text-slate-400"}>
-                  {r.proctoring_severity_score || 0}
-                </span>
-                {r.proctoring_high_count > 0 && (
-                  <span className="ml-1 text-[10px] text-red-600 font-bold">·{r.proctoring_high_count}H</span>
-                )}
-              </TableCell>
-              <TableCell className="font-mono text-slate-500">
-                {r.integrity_penalty_pct ? `-${r.integrity_penalty_pct}%` : "—"}
-              </TableCell>
-              <TableCell className="font-mono font-black text-[#2563EB]">{r.integrity_adjusted_score ?? "—"}</TableCell>
-              <TableCell>
-                <Badge className={`rounded-sm ${r.status === "graded" ? "bg-[#0A2540] text-white" : "bg-slate-200 text-slate-700"}`}>{r.status}</Badge>
-              </TableCell>
+    );
+  }
+
+  return (
+    <div className="mt-6 space-y-4">
+      <RankToolbar
+        batch={batch} setBatch={setBatch} batches={batches}
+        onExportXlsx={() => downloadFile("xlsx")}
+        onExportPdf={() => downloadFile("pdf")}
+      />
+      <div className="bg-white border border-slate-200 rounded-sm overflow-hidden" data-testid="ranksheet-table">
+        <div className="flex items-center justify-between p-5 border-b border-slate-200">
+          <div>
+            <Overline>DNS Eligibility Rank Sheet {batch !== "all" && <span className="text-[#2563EB]">· {batch}</span>}</Overline>
+            <div className="font-display font-black text-[#0A2540] text-2xl tracking-tight mt-1">
+              Formula: Final = AI × 0.4 + Human × 0.6 · Integrity penalty = min(20%, severity × 1.5)
+            </div>
+            <div className="text-xs font-mono text-slate-500 mt-1">
+              Severity: low=1 · medium=2 · high=3 · Rank is sorted by integrity-adjusted score · Disqualified candidates are forced to the bottom.
+            </div>
+          </div>
+          {loading && <span className="text-xs font-mono text-slate-400">Loading…</span>}
+        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-16 font-mono">Rank</TableHead>
+              <TableHead>Candidate</TableHead>
+              <TableHead className="font-mono">AI</TableHead>
+              <TableHead className="font-mono">Human</TableHead>
+              <TableHead className="font-mono">Final</TableHead>
+              <TableHead className="font-mono">Max</TableHead>
+              <TableHead className="font-mono">Severity</TableHead>
+              <TableHead className="font-mono">Penalty</TableHead>
+              <TableHead className="font-mono">Adjusted</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="text-right">Action</TableHead>
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+          </TableHeader>
+          <TableBody>
+            {data.rows.map((r) => (
+              <TableRow
+                key={r.attempt_id}
+                data-testid={`rank-row-${r.attempt_id}`}
+                className={r.disqualified ? "bg-red-50 hover:bg-red-100" : ""}
+              >
+                <TableCell className="font-mono font-black">
+                  {r.disqualified
+                    ? <Badge className="rounded-sm bg-red-600 text-white" data-testid={`dq-badge-${r.attempt_id}`}>DQ</Badge>
+                    : (r.rank ? <span className="text-[#0A2540]">#{r.rank}</span> : "—")}
+                </TableCell>
+                <TableCell>
+                  <div className={`font-bold ${r.disqualified ? "text-red-900 line-through" : "text-[#0A2540]"}`}>
+                    {r.student_name}
+                  </div>
+                  <div className="text-xs font-mono text-slate-500">{r.email}</div>
+                  {r.disqualified && r.disqualified_reason && (
+                    <div className="mt-1 text-xs font-mono text-red-700">
+                      Reason: <i>{r.disqualified_reason}</i>
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell className="font-mono">{r.ai_score ?? "—"}</TableCell>
+                <TableCell className="font-mono">{r.human_score ?? "—"}</TableCell>
+                <TableCell className="font-mono">{r.final_score ?? "—"}</TableCell>
+                <TableCell className="font-mono text-slate-500">{r.max_possible}</TableCell>
+                <TableCell className="font-mono">
+                  <span className={(r.proctoring_severity_score || 0) > 6 ? "text-red-600 font-bold" : (r.proctoring_severity_score || 0) > 0 ? "text-amber-600" : "text-slate-400"}>
+                    {r.proctoring_severity_score || 0}
+                  </span>
+                  {r.proctoring_high_count > 0 && (
+                    <span className="ml-1 text-[10px] text-red-600 font-bold">·{r.proctoring_high_count}H</span>
+                  )}
+                </TableCell>
+                <TableCell className="font-mono text-slate-500">
+                  {r.integrity_penalty_pct ? `-${r.integrity_penalty_pct}%` : "—"}
+                </TableCell>
+                <TableCell className={`font-mono font-black ${r.disqualified ? "text-red-700" : "text-[#2563EB]"}`}>
+                  {r.disqualified ? "—" : (r.integrity_adjusted_score ?? "—")}
+                </TableCell>
+                <TableCell>
+                  {r.disqualified
+                    ? <Badge className="rounded-sm bg-red-600 text-white">DISQUALIFIED</Badge>
+                    : <Badge className={`rounded-sm ${r.status === "graded" ? "bg-[#0A2540] text-white" : "bg-slate-200 text-slate-700"}`}>{r.status}</Badge>}
+                </TableCell>
+                <TableCell className="text-right">
+                  {r.disqualified ? (
+                    <Button
+                      size="sm" variant="outline"
+                      className="rounded-sm border-slate-300 text-xs"
+                      onClick={() => reinstate(r)}
+                      data-testid={`reinstate-btn-${r.attempt_id}`}
+                    >
+                      Reinstate
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm" variant="outline"
+                      className="rounded-sm border-red-300 text-red-600 hover:bg-red-50 text-xs"
+                      onClick={() => disqualify(r)}
+                      data-testid={`disqualify-btn-${r.attempt_id}`}
+                    >
+                      <Ban size={12} className="mr-1" /> Disqualify
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </div>
+  );
+}
+
+function RankToolbar({ batch, setBatch, batches, onExportXlsx, onExportPdf, disabled }) {
+  return (
+    <div className="flex items-center justify-between bg-white border border-slate-200 rounded-sm p-3">
+      <div className="flex items-center gap-3">
+        <span className="text-xs tracking-[0.2em] uppercase font-bold text-slate-500 font-mono">Batch</span>
+        <Select value={batch} onValueChange={setBatch}>
+          <SelectTrigger className="w-56 rounded-sm font-mono" data-testid="ranksheet-batch-select">
+            <SelectValue placeholder="All batches" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All batches</SelectItem>
+            {batches.map((b) => <SelectItem key={b} value={b}>{b}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="flex items-center gap-2">
+        <Button
+          variant="outline" size="sm" className="rounded-sm"
+          onClick={onExportXlsx}
+          disabled={disabled}
+          data-testid="ranksheet-export-xlsx"
+        >
+          <FileSpreadsheet size={14} className="mr-1.5" /> Excel
+        </Button>
+        <Button
+          variant="outline" size="sm" className="rounded-sm"
+          onClick={onExportPdf}
+          disabled={disabled}
+          data-testid="ranksheet-export-pdf"
+        >
+          <FileText size={14} className="mr-1.5" /> PDF
+        </Button>
+      </div>
     </div>
   );
 }
@@ -1675,7 +1867,30 @@ function LiveCard({ row }) {
           ? <span className="text-green-600"><CheckCircle2 size={10} className="inline" /> ID Verified</span>
           : <span className="text-amber-600">ID Pending</span>}
         {isStalled && <span className="text-red-600">· Stalled</span>}
+        {row.network && <NetQualityDot net={row.network} />}
       </div>
     </div>
+  );
+}
+
+function NetQualityDot({ net }) {
+  const q = net?.quality || "good";
+  const palette = {
+    good: { bg: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200", dot: "bg-emerald-500", label: "Net OK" },
+    fair: { bg: "bg-amber-50", text: "text-amber-700", border: "border-amber-200", dot: "bg-amber-500", label: "Net Fair" },
+    poor: { bg: "bg-red-50", text: "text-red-700", border: "border-red-200", dot: "bg-red-500", label: "Net Poor" },
+  }[q] || null;
+  if (!palette) return null;
+  const Icon = q === "poor" ? WifiOff : Wifi;
+  const tooltip = `${palette.label}${net?.ping_ms != null ? ` · ${net.ping_ms}ms` : ""}${net?.downlink_mbps != null ? ` · ${net.downlink_mbps}Mbps` : ""}${net?.effective_type ? ` · ${net.effective_type}` : ""}`;
+  return (
+    <span
+      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm border ${palette.bg} ${palette.text} ${palette.border} tracking-normal normal-case text-[10px] font-mono font-bold`}
+      title={tooltip}
+      data-testid={`net-quality-${q}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${palette.dot}`} />
+      <Icon size={10} /> {palette.label}
+    </span>
   );
 }

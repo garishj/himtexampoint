@@ -36,6 +36,19 @@ async def attempt_heartbeat(
     update = {"last_activity_at": now_iso()}
     if "current_question_index" in body:
         update["current_question_index"] = int(body["current_question_index"])
+    # Connection-quality snapshot from the student's browser. Optional field
+    # so older clients continue to work. Stored as the *latest* snapshot on
+    # the attempt doc so admins can see degraded networks on the live
+    # monitor + triage shipboard Wi-Fi issues before the candidate drops.
+    net = body.get("network")
+    if isinstance(net, dict):
+        update["network"] = {
+            "ping_ms": net.get("ping_ms"),
+            "downlink_mbps": net.get("downlink_mbps"),
+            "effective_type": net.get("effective_type"),
+            "quality": net.get("quality"),  # "good" | "fair" | "poor"
+            "at": now_iso(),
+        }
     await db.attempts.update_one({"id": attempt_id}, {"$set": update})
     return {"ok": True}
 

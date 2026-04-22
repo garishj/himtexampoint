@@ -69,17 +69,20 @@ export function pickMime(prefVideo = true) {
 }
 
 export class ChunkedRecorder {
-  constructor(stream, mime, { onChunk, timesliceMs = 5000 } = {}) {
+  constructor(stream, mime, { onChunk, timesliceMs = 5000, videoBitsPerSecond } = {}) {
     this.stream = stream;
     this.mime = mime || "";
     this.chunks = [];
     this.recorder = null;
     this.onChunk = onChunk || null; // fired as each timeslice chunk arrives
     this.timesliceMs = timesliceMs;
+    this.videoBitsPerSecond = videoBitsPerSecond || null;
   }
   start() {
-    const opts = this.mime ? { mimeType: this.mime } : undefined;
-    this.recorder = new MediaRecorder(this.stream, opts);
+    const opts = {};
+    if (this.mime) opts.mimeType = this.mime;
+    if (this.videoBitsPerSecond) opts.videoBitsPerSecond = this.videoBitsPerSecond;
+    this.recorder = new MediaRecorder(this.stream, Object.keys(opts).length ? opts : undefined);
     this.recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) {
         this.chunks.push(e.data);

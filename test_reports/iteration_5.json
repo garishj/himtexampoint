@@ -1,0 +1,38 @@
+{
+  "summary": "HIMT iteration 6 feature + bug-fix round fully verified. 14 new pytest tests cover /api/ping RTT probe, heartbeat network telemetry persistence, live-progress network field, disqualify/reinstate CRUD + validation, ranksheet DQ-bottom sort, batch filter, xlsx export (openpyxl-parsed & structure-validated: headers at row 5 / data at row 6 / DQ fill), and html PDF export (auto-print + legend). Full regression suite 123/123 GREEN (109 pre-existing + 14 new). UI smoke verified admin login, test selection, Rank Sheet tab renders table + 2 rows + batch dropdown + Excel/PDF download buttons (both triggered real downloads), Disqualify prompt flow (window.prompt with reason persisted + red DQ badge + Reinstate button) and Reinstate (window.confirm clears badge + Disqualify button returns). Live Monitor tab renders cards. WebSocket live-progress connected (one transient 'closed before established' warning but polling fallback works). Backend logs clean.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration6_features.py",
+    "/app/test_reports/pytest/iter6_results.xml",
+    "/app/test_reports/pytest/iter6_full_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "DisqualifyIn.reason uses Pydantic Field(min_length=3, max_length=500) — correctly rejects sub-3-char reasons with 422 (verified).",
+    "reinstate_attempt uses $unset with empty string values — this is the correct MongoDB idiom (value is ignored by $unset). Response correctly omits all disqualified_* fields (verified).",
+    "ranksheet sort_key handles None scores via a (dq_rank, -scored, -score, name) tuple; stable and DQ rows are always last regardless of score — good.",
+    "xlsx export writes headers at row 5 with freeze_panes='A6', DQ rows filled with #FEE2E2 and #991B1B bold text — looks correct (verified by parsing the returned workbook).",
+    "PDF export returns text/html with an auto-print <script> on load — matches the existing admin-manual/student-instructions pattern and avoids pulling in weasyprint/wkhtmltopdf. Legend and batch label render correctly (verified).",
+    "Heartbeat endpoint uses untyped `body: dict`. Works fine but a Pydantic HeartbeatIn(current_question_index: Optional[int], network: Optional[NetworkSnapshotIn]) would make the contract explicit. Low priority, carryover from prior iterations.",
+    "One WebSocket 'closed before established' warning on admin dashboard load — occurs when the page re-mounts during test switch. Benign (polling fallback handles it) but could be cleaned up by gating ws open on a stable testId.",
+    "Ranksheet HTML export table renders headers only when flat[] is non-empty — empty-ranksheet case renders a <thead><tr></tr></thead>. Harmless but the table would look odd for a test with 0 attempts. Low priority."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration6_features.py (NEW — 14 tests: /api/ping, heartbeat network persistence + live-progress network field, disqualify success/422/404, reinstate $unset, ranksheet DQ-bottom + batch filter, xlsx export + batch, pdf/html export + batch)"
+  ],
+  "success_rate": {"backend": "100% (123/123)", "frontend": "100% (ranksheet tab + DQ/reinstate + downloads all verified)"},
+  "test_credentials": "admin@himt.edu / himt12345 (verified via /api/admin/login).",
+  "seed_data_creation": "Per-run fixture: 1 TEST_ITER6_* test with 2 batches (BATCH-A/B), 1 question, 2 invites, 2 attempts. Auto-cleaned at module teardown via DELETE /api/admin/tests/{id}.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Total pytest suite is now 123 tests across: backend_test.py (45) + test_iteration5_bugfixes.py (15) + test_question_banks.py (23) + test_refactor_regression.py (13) + test_iteration6_features.py (14) + test_chunked_recording.py + test_client_error_telemetry.py. Run with `cd /app/backend && REACT_APP_BACKEND_URL=<url> pytest tests/ -q -o asyncio_mode=auto`. All pass. For the heartbeat flow you need a fresh student token (invite → start attempt → POST heartbeat); do NOT mutate the long-lived TEST_REFACTOR_* attempts — other regression tests depend on them. DQ/reinstate UI uses window.prompt+window.confirm; in Playwright, register a page.on('dialog', ...) handler BEFORE clicking. Ranksheet export.pdf returns text/html with an auto-print script — intentional, matches admin-manual pattern. Did NOT test student media-capture flow per instructions (requires webcam).",
+  "rca of the issue": "No bugs discovered this round. All three features (connection-quality telemetry, disqualify/reinstate, batch-wise xlsx + html PDF export) work end-to-end from backend persistence through to admin UI with red DQ badge, reason display, rank recomputation on reinstate, and file downloads."
+}

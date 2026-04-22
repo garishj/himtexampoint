@@ -11,11 +11,12 @@ import {
   releaseSessionMedia,
   getSessionWebcamChunkUploader,
 } from "../lib/sessionMedia";
+import { startMonitor as startNetMonitor, measureOnce as measureNetOnce, suggestBitrate } from "../lib/netQuality";
 import { Button } from "../components/ui/button";
 import { Progress } from "../components/ui/progress";
 import { Logo, Overline, RecordingDot, VoiceWave } from "../components/himt/Primitives";
 import { toast } from "sonner";
-import { Mic, Monitor, AlertTriangle, SkipForward, CheckCircle2 } from "lucide-react";
+import { Mic, Monitor, AlertTriangle, SkipForward, CheckCircle2, Wifi, WifiOff } from "lucide-react";
 
 export default function LiveTest() {
   const { token } = useParams();
@@ -52,6 +53,10 @@ export default function LiveTest() {
   const afpStateRef = useRef({ quietSince: null });
   const recognitionRef = useRef(null);
   const transcriptRef = useRef("");
+  const netMonitorRef = useRef(null);
+  const netSampleRef = useRef(null);
+  const poorSinceRef = useRef(null);
+  const [netQuality, setNetQuality] = useState({ quality: "good", ping_ms: null, downlink_mbps: null });
 
   // --- Atomic state refs (updated SYNCHRONOUSLY before React state) -----
   // React's setState is async, so guarding concurrent transitions with
@@ -151,6 +156,40 @@ export default function LiveTest() {
       window.removeEventListener("unhandledrejection", onRej);
     };
   }, [attempt, reportClientError]);
+
+  // Connection-quality monitor: measures RTT + downlink every 8s, displays a
+  // live HUD pill, piggybacks the sample on each heartbeat so the admin live
+  // monitor can surface shipboard Wi-Fi degradation before the candidate
+  // drops. Sustained "poor" for 30s shows a one-time warning to the student.
+  useEffect(() => {
+    if (!attempt) return undefined;
+    const mon = startNetMonitor({
+      intervalMs: 8000,
+      onSample: (s) => {
+        netSampleRef.current = s;
+        setNetQuality(s);
+        // Sustained poor warning — amber toast once per 60s of continuous poor.
+        if (s.quality === "poor") {
+          if (!poorSinceRef.current) poorSinceRef.current = Date.now();
+          else if (Date.now() - poorSinceRef.current > 30_000) {
+            toast.warning(
+              "Your connection is unstable. The test will continue but recordings may upload slowly.",
+              { id: "poor-net", duration: 8000 }
+            );
+            poorSinceRef.current = Date.now() + 30_000; // re-arm only after 60s total
+          }
+        } else {
+          poorSinceRef.current = null;
+        }
+        // Piggyback on heartbeat — low frequency, best-effort.
+        studentApi(token)
+          .post(`/student/attempt/${attempt.id}/heartbeat`, { network: s })
+          .catch(() => {});
+      },
+    });
+    netMonitorRef.current = mon;
+    return () => { try { mon.stop(); } catch (_e) { /* noop */ } };
+  }, [attempt, token]);
 
   // Lockdown: fullscreen, visibility, blur listeners — gated per proctoring_config
   useEffect(() => {
@@ -287,8 +326,22 @@ export default function LiveTest() {
           watermarkedScreenRef.current = wm;
           const screenUploader = makeChunkUploader({ api, attemptId: attempt.id, kind: "screen" });
           screenChunkUploaderRef.current = screenUploader;
+          // One-shot network probe → conservative initial bitrate for
+          // shipboard/flaky Wi-Fi. Falls back to "good" defaults if the
+          // probe fails so the recorder always starts.
+          let initialQuality = netSampleRef.current?.quality || "good";
+          try {
+            if (!netSampleRef.current) {
+              const s = await measureNetOnce();
+              netSampleRef.current = s;
+              setNetQuality(s);
+              initialQuality = s.quality;
+            }
+          } catch (_e) { /* probe is best-effort */ }
+          const { screen: screenBps } = suggestBitrate(initialQuality);
           scrRec = new ChunkedRecorder(wm.stream, pickMime(true), {
             onChunk: (blob) => screenUploader.push(blob),
+            videoBitsPerSecond: screenBps,
           });
           scrRec.start();
           // Surface recorder-level errors that would otherwise be silent:
@@ -821,6 +874,7 @@ export default function LiveTest() {
             <div className="flex items-center gap-2 text-xs font-mono text-slate-500">
               <Mic size={14} /> Mic
             </div>
+            <NetQualityPill q={netQuality} />
             <div className="text-xs font-mono text-slate-500">
               Q {qIndex + 1}/{questions.length}
             </div>
@@ -948,6 +1002,34 @@ export default function LiveTest() {
           </div>
         </footer>
       )}
+    </div>
+  );
+}
+
+// Small HUD pill showing live connection quality. Green / amber / red +
+// ping ms. Tooltip surfaces downlink + effectiveType when available.
+function NetQualityPill({ q }) {
+  const quality = q?.quality || "good";
+  const ping = q?.ping_ms;
+  const palette = {
+    good: { bg: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200", dot: "bg-emerald-500", label: "Good" },
+    fair: { bg: "bg-amber-50", text: "text-amber-700", border: "border-amber-200", dot: "bg-amber-500", label: "Fair" },
+    poor: { bg: "bg-red-50", text: "text-red-700", border: "border-red-200", dot: "bg-red-500", label: "Poor" },
+  }[quality] || { bg: "bg-slate-50", text: "text-slate-600", border: "border-slate-200", dot: "bg-slate-400", label: "—" };
+  const tooltip = `${palette.label} · ${ping != null ? `${ping}ms` : "measuring…"}` +
+    (q?.downlink_mbps != null ? ` · ${q.downlink_mbps}Mbps` : "") +
+    (q?.effective_type ? ` · ${q.effective_type}` : "");
+  const Icon = quality === "poor" ? WifiOff : Wifi;
+  return (
+    <div
+      className={`flex items-center gap-1.5 px-2 py-0.5 rounded-sm border text-[10px] font-mono font-bold uppercase tracking-wider ${palette.bg} ${palette.text} ${palette.border}`}
+      title={tooltip}
+      data-testid="net-quality-pill"
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${palette.dot}`} />
+      <Icon size={11} />
+      <span>{palette.label}</span>
+      {ping != null && <span className="opacity-70">· {ping}ms</span>}
     </div>
   );
 }

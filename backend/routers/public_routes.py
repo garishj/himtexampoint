@@ -80,6 +80,14 @@ async def public_env_scan_upload(handoff_token: str, file: UploadFile = File(...
     return {"ok": True}
 
 
+@router.get("/ping")
+async def ping():
+    """Tiny latency probe for the student-side connection-quality meter.
+    Intentionally unauthenticated + minimal payload so the RTT measured on
+    the frontend reflects network + proxy latency, not auth overhead."""
+    return {"t": now_iso()}
+
+
 @router.get("/")
 async def root():
     return {"service": "HIMT Assessment API", "status": "ok"}
