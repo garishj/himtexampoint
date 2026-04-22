@@ -209,9 +209,26 @@ export class VAD {
     loop();
   }
   stop() {
-    if (this.raf) cancelAnimationFrame(this.raf);
+    if (this.raf) {
+      cancelAnimationFrame(this.raf);
+      this.raf = null;
+    }
     try { this.src && this.src.disconnect(); } catch (e) {}
-    try { this.ctx && this.ctx.close(); } catch (e) {}
+    this.src = null;
+    this.analyser = null;
+    // AudioContext.close() returns a Promise and throws InvalidStateError if already closed.
+    // Guard against repeated stop() calls (VAD is torn down from multiple call sites).
+    if (this.ctx) {
+      const ctx = this.ctx;
+      this.ctx = null;
+      if (ctx.state !== "closed") {
+        try {
+          const p = ctx.close();
+          if (p && typeof p.catch === "function") p.catch(() => {});
+        } catch (e) {}
+      }
+    }
+    this.active = false;
   }
 }
 

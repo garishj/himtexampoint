@@ -83,6 +83,9 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P3**: Wrap `/heartbeat` body in Pydantic `HeartbeatIn` model
 - **P3**: Move CORS middleware registration before `include_router` (style)
 
+## Recently resolved (Feb 2026 iteration 11 — carryover fixes)
+- ✅ **`InvalidStateError: Cannot close a closed AudioContext` in telemetry** — `VAD.stop()` (`frontend/src/lib/media.js`) is now fully idempotent: state-guarded `ctx.close()` (skips if `state === "closed"`), Promise rejection swallowed via `.catch()`, refs (`raf`, `src`, `analyser`, `ctx`) nulled after teardown so repeat calls from `resetPerQuestionState` + `finishAnswer` are no-ops.
+
 ## Recently resolved (Feb 2026 iteration 10 — carryover fixes)
 - ✅ **"Test not found" stale-id regression — fixed forever** (user screenshot: admin tried to add a batch → got red "Test not found" toast):
   - **Root cause**: `activeTestId` was set once to `tests[0].id` and never reconciled. If that test was later deleted (another session, bulk-delete, whatever), EVERY subsequent GET/PATCH on `/admin/tests/{stale-id}` 404'd — admin was stuck staring at red toasts.
