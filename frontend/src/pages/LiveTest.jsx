@@ -822,32 +822,45 @@ export default function LiveTest() {
 
   if (phase === "ready") {
     return (
-      <div className="min-h-screen bg-white grid place-items-center px-6">
-        <div className="max-w-xl w-full text-center">
-          <Logo className="justify-center inline-flex" />
-          <h1 className="font-display font-black tracking-tighter text-[#0A2540] text-4xl mt-10">
-            You're about to enter the exam.
-          </h1>
-          <p className="text-slate-600 mt-3">
-            One click does everything. After you tap <b>Start Examination</b> below, the page will automatically:
-          </p>
-          <ul className="mt-4 text-left text-sm text-slate-700 space-y-1.5 mx-auto max-w-md">
-            <li>• Switch your browser to <b>full-screen lockdown</b>.</li>
+      <div className="min-h-screen bg-white grid place-items-center px-6 py-10">
+        <div className="max-w-2xl w-full">
+          <div className="text-center">
+            <Logo className="justify-center inline-flex" />
+            <h1 className="font-display font-black tracking-tighter text-[#0A2540] text-4xl mt-8">
+              You're about to enter the exam.
+            </h1>
+            <p className="text-slate-600 mt-3">
+              Follow the steps below in order. A <b>full-screen share dialog will appear</b> after you tap Start Examination.
+            </p>
+          </div>
+
+          {/* Step-by-step enter-exam flow with arrow markers — addresses the
+              Windows-Chrome confusion where candidates didn't click the
+              preview + Share button in the browser's native picker. */}
+          <ol className="mt-8 space-y-3" data-testid="enter-exam-steps">
+            <StartStep n="1" text={<>Tap <b>Start Examination</b> below. Your browser locks into full-screen.</>} />
             {on("screen_recording") && (
-              <li>• Open Chrome's share dialog — <b>pick "Entire Screen"</b> (not a tab or window). The test will reject tab/window picks.</li>
+              <>
+                <StartStep n="2" text={<>A grey dialog opens: <b>"Choose what to share"</b>. Click the <b>"Entire screen"</b> tab at the top.</>} />
+                <StartStep n="3" text={<>Click the <b>thumbnail preview</b> of your screen — it will highlight in blue.</>} />
+                <StartStep n="4" text={<>Click the blue <b>"Share"</b> button at the bottom-right. <span className="text-red-600 font-bold">If you don't click the preview first, "Share" stays grey.</span></>} />
+              </>
             )}
-            <li>• Continue using the webcam + mic already running from pre-flight (no second permission prompt).</li>
-            <li>• Transcribe your spoken answers <b>live</b> on this page (Web Speech API — no data leaves your device).</li>
-          </ul>
-          <Button
-            onClick={startCapturing}
-            className="mt-8 bg-[#0A2540] text-white rounded-sm px-10 py-6 text-base font-bold"
-            data-testid="start-capture-btn"
-          >
-            <Mic size={18} className="mr-2" /> Start Examination
-          </Button>
-          <div className="mt-4 text-xs text-slate-500 font-mono">
-            Recording: session webcam + mic is already active since pre-flight.
+            <StartStep n={on("screen_recording") ? "5" : "2"} text={<>Your webcam + mic are already running from pre-flight — <b>no second prompt</b>.</>} />
+            <StartStep n={on("screen_recording") ? "6" : "3"} text={<>Answers are transcribed <b>live</b> on this page (offline Web Speech API).</>} />
+          </ol>
+
+          <div className="mt-8 text-center">
+            <Button
+              onClick={startCapturing}
+              className="bg-[#0A2540] text-white rounded-sm px-10 py-6 text-base font-bold"
+              data-testid="start-capture-btn"
+            >
+              <Mic size={18} className="mr-2" /> Start Examination
+            </Button>
+            <div className="mt-4 text-xs text-slate-500 font-mono">
+              Recording: session webcam + mic is already active since pre-flight.
+            </div>
           </div>
         </div>
       </div>
@@ -1003,6 +1016,20 @@ export default function LiveTest() {
         </footer>
       )}
     </div>
+  );
+}
+
+// Visual enter-exam step with an arrow marker. Makes the share-dialog
+// flow obvious so candidates don't get stuck on Chrome's greyed-out
+// "Share" button (they have to click the thumbnail preview first).
+function StartStep({ n, text }) {
+  return (
+    <li className="flex items-start gap-3 bg-slate-50 border border-slate-200 rounded-sm p-3">
+      <div className="h-7 w-7 shrink-0 rounded-sm bg-[#0A2540] text-white font-mono font-black text-xs flex items-center justify-center">
+        {n}
+      </div>
+      <div className="flex-1 text-sm text-slate-700 leading-relaxed">{text}</div>
+    </li>
   );
 }
 

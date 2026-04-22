@@ -5,13 +5,15 @@ import { Button } from "../components/ui/button";
 import { Logo, Overline } from "../components/himt/Primitives";
 import { fmtIST } from "../lib/time";
 import { toast } from "sonner";
-import { ShieldCheck, Anchor, AlertTriangle, Clock, Mic, Video, MonitorSmartphone } from "lucide-react";
+import { ShieldCheck, Anchor, AlertTriangle, Clock, Mic, Video, MonitorSmartphone, Smartphone, Chrome } from "lucide-react";
+import { detectBrowser, BROWSER_BLOCK_COPY } from "../lib/browser";
 
 export default function StudentGate() {
   const { token } = useParams();
   const nav = useNavigate();
   const [info, setInfo] = useState(null);
   const [error, setError] = useState(null);
+  const [browser] = useState(() => detectBrowser());
 
   useEffect(() => {
     (async () => {
@@ -42,6 +44,55 @@ export default function StudentGate() {
       nav(`/exam/${token}/env`);
     }
   };
+
+  // Browser gate — block Safari / Firefox / mobile / unsupported browsers
+  // BEFORE the candidate reaches the pre-flight. Run FIRST (before the
+  // invalid-token path) so Safari users always see the friendly install
+  // screen, even if the token check failed or the backend was slow.
+  if (!browser.isSupported) {
+    const label = browser.reason === "mobile" ? "Mobile device detected"
+      : browser.reason === "safari" ? "Safari is not supported"
+      : browser.reason === "firefox" ? "Firefox is not supported"
+      : BROWSER_BLOCK_COPY.title;
+    return (
+      <div className="min-h-screen grid place-items-center bg-white p-6" data-testid="browser-block-screen">
+        <div className="max-w-xl w-full border-2 border-red-500 bg-red-50 rounded-sm p-8 sm:p-10">
+          <div className="flex items-start gap-4">
+            <div className="h-12 w-12 shrink-0 rounded-sm bg-red-600 text-white grid place-items-center">
+              <AlertTriangle size={24} />
+            </div>
+            <div className="flex-1">
+              <Overline className="text-red-700">Unsupported browser</Overline>
+              <h1 className="font-display font-black tracking-tight text-2xl sm:text-3xl text-[#0A2540] mt-1" data-testid="browser-block-title">
+                {label}
+              </h1>
+              <p className="text-sm text-slate-700 mt-3 leading-relaxed">
+                {BROWSER_BLOCK_COPY.message}
+              </p>
+              <div className="mt-6 grid sm:grid-cols-2 gap-3">
+                {BROWSER_BLOCK_COPY.actions.map((a) => (
+                  <a
+                    key={a.href}
+                    href={a.href} target="_blank" rel="noreferrer"
+                    className="flex items-center justify-center gap-2 bg-[#0A2540] text-white rounded-sm py-3 text-sm font-bold hover:bg-[#0A2540]/90"
+                    data-testid={`browser-install-${a.href.includes('chrome') ? 'chrome' : 'edge'}-link`}
+                  >
+                    <Chrome size={16} /> {a.label}
+                  </a>
+                ))}
+              </div>
+              <div className="mt-4 bg-white border border-red-200 rounded-sm p-3 text-xs font-mono text-slate-600">
+                {BROWSER_BLOCK_COPY.help}
+              </div>
+              <div className="mt-3 text-[10px] font-mono text-slate-400 tracking-wider uppercase">
+                Detected: {browser.name} · {browser.isMobile ? "mobile" : "desktop"}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (error) {
     return (
@@ -131,6 +182,10 @@ export default function StudentGate() {
                 <span>Your webcam, microphone and screen are <b>recorded</b> throughout.</span>
               </li>
               <li className="flex gap-2">
+                <Smartphone size={13} className="mt-1 text-slate-500 shrink-0" />
+                <span>A <b>smartphone is mandatory</b> for the 360° room scan (QR-code handoff, 10 seconds).</span>
+              </li>
+              <li className="flex gap-2">
                 <MonitorSmartphone size={13} className="mt-1 text-slate-500 shrink-0" />
                 <span>Do not switch tabs or leave the browser — any exit is flagged.</span>
               </li>
@@ -140,6 +195,19 @@ export default function StudentGate() {
               </li>
             </ul>
           </section>
+        </div>
+
+        {/* Mobile-mandatory banner — reinforces the smartphone requirement so
+            candidates aren't blindsided when the 360° scan step only offers
+            the Phone (QR) option. */}
+        <div
+          className="mt-6 flex items-start gap-3 p-4 bg-amber-50 border border-amber-300 rounded-sm"
+          data-testid="mobile-required-banner"
+        >
+          <Smartphone size={20} className="text-amber-700 shrink-0 mt-0.5" />
+          <div className="text-sm text-slate-800">
+            <b className="text-amber-900">Smartphone required.</b> Keep a phone with a working camera + internet nearby before you begin. You'll scan a QR code to record a 10-second 360° view of your room — this step cannot be skipped or substituted.
+          </div>
         </div>
 
         {/* CTA strip — tighter padding, consistent with card spacing */}

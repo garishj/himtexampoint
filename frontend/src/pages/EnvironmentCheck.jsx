@@ -21,8 +21,10 @@ export default function EnvironmentCheck() {
   const [idOCR, setIdOCR] = useState(null);
   const [idPreviewUrl, setIdPreviewUrl] = useState(null); // data-URL of last captured ID card shown to student
   const [idUploading, setIdUploading] = useState(false);
-  const [envCaptured, setEnvCaptured] = useState({});
-  const [scanMode, setScanMode] = useState("phone"); // "phone" | "webcam"
+  const [envCaptured] = useState({});
+  // Webcam (4-angle) scan mode was removed — phone QR handoff is now the
+  // only supported 360° path (webcam angles were unreliable + duplicated
+  // what a phone captures in one sweep).
   const [handoffToken, setHandoffToken] = useState(null);
   const [qrUrl, setQrUrl] = useState(null);
   const [phoneReceived, setPhoneReceived] = useState(false);
@@ -213,22 +215,13 @@ export default function EnvironmentCheck() {
     }
   };
 
-  const captureEnv = async (direction) => {
-    const blob = await snapshot();
-    if (!blob) return toast.error("Camera not ready — hold still and retry.");
-    const fd = new FormData();
-    fd.append("direction", direction);
-    fd.append("file", new File([blob], `${direction}.jpg`, { type: "image/jpeg" }));
-    try {
-      await api.post(`/student/attempt/${attempt.id}/env-scan`, fd);
-      setEnvCaptured((p) => ({ ...p, [direction]: true }));
-      toast.success(`${direction} scan captured.`);
-    } catch (e) {
-      toast.error("Scan upload failed");
-    }
+  const captureEnv = async (_direction) => {
+    // Deprecated: webcam 4-angle scan removed. Kept as a no-op stub so
+    // any lingering callers don't crash; the UI no longer invokes this.
+    return null;
   };
 
-  const allEnvDone = !requireEnvScan || (scanMode === "phone" ? phoneReceived : DIRECTIONS.every((d) => envCaptured[d]));
+  const allEnvDone = !requireEnvScan || phoneReceived;
 
   const generateQrHandoff = async () => {
     if (!attempt) return;
@@ -293,6 +286,8 @@ export default function EnvironmentCheck() {
             title="Enable camera & microphone"
             done={camOk}
             testid="step-camera"
+            isActive={!camOk}
+            nextLabel={requireId ? "Verify your identity" : requireEnvScan ? "360° room scan" : "Enter test"}
           >
             <div className="bg-black aspect-video rounded-sm overflow-hidden">
               <video ref={mainVideoRefCb} muted playsInline autoPlay className="w-full h-full object-cover" data-testid="env-webcam-preview" />
@@ -326,6 +321,8 @@ export default function EnvironmentCheck() {
               done={idUploaded}
               testid="step-id"
               disabled={!camOk}
+              isActive={camOk && !idUploaded}
+              nextLabel={requireEnvScan ? "360° room scan (phone QR)" : "Enter test"}
             >
             <div className="space-y-3">
               {/* Live framing preview with dashed overlay */}
@@ -435,7 +432,9 @@ export default function EnvironmentCheck() {
             </Step>
           )}
 
-          {/* 360 scan — gated by pc.env_scan_360 */}
+          {/* 360 scan — gated by pc.env_scan_360. Phone-QR only (webcam
+              4-angle mode removed — phones produce a far better scan in
+              one sweep and every candidate is required to have one). */}
           {requireEnvScan && (
             <Step
               number={requireId ? "03" : "02"}
@@ -444,22 +443,15 @@ export default function EnvironmentCheck() {
               done={allEnvDone}
               testid="step-360"
               disabled={!camOk}
+              isActive={camOk && (!requireId || idUploaded) && !allEnvDone}
+              nextLabel="Enter the test"
             >
-            <div className="flex gap-2 text-xs font-mono mb-4">
-              <button
-                className={`flex-1 py-2 rounded-sm border ${scanMode === "phone" ? "bg-[#0A2540] text-white border-[#0A2540]" : "bg-white border-slate-300"}`}
-                onClick={() => setScanMode("phone")}
-                data-testid="scan-mode-phone"
-              >Phone (QR) — recommended</button>
-              <button
-                className={`flex-1 py-2 rounded-sm border ${scanMode === "webcam" ? "bg-[#0A2540] text-white border-[#0A2540]" : "bg-white border-slate-300"}`}
-                onClick={() => setScanMode("webcam")}
-                data-testid="scan-mode-webcam"
-              >Webcam (4 angles)</button>
+            <div className="flex items-center gap-2 mb-4 p-2.5 bg-amber-50 border border-amber-300 rounded-sm text-xs font-mono text-amber-900">
+              <span className="h-2 w-2 rounded-full bg-amber-500" />
+              <span><b>Smartphone required</b> — scan the QR code below to complete this step.</span>
             </div>
 
-            {scanMode === "phone" ? (
-              <div className="text-sm text-slate-700">
+            <div className="text-sm text-slate-700">
                 {!qrUrl ? (
                   <>
                     <p>Scan a QR code with your phone, record a 10-second 360° room sweep, and the video will auto-upload here.</p>
@@ -500,26 +492,6 @@ export default function EnvironmentCheck() {
                   </div>
                 )}
               </div>
-            ) : (
-              <>
-                <p className="text-sm text-slate-600">Physically rotate the laptop (or use a mirror) so the webcam points in each direction, then click the matching button.</p>
-                <div className="grid grid-cols-2 gap-2 mt-4">
-                  {DIRECTIONS.map((d) => (
-                    <Button
-                      key={d}
-                      variant={envCaptured[d] ? "default" : "outline"}
-                      onClick={() => captureEnv(d)}
-                      disabled={!camOk}
-                      className={`rounded-sm ${envCaptured[d] ? "bg-green-600 text-white hover:bg-green-700" : "border-slate-300"}`}
-                      data-testid={`scan-${d.toLowerCase()}-btn`}
-                    >
-                      {envCaptured[d] ? <CheckCircle2 size={14} className="mr-1" /> : null}
-                      {d}
-                    </Button>
-                  ))}
-                </div>
-              </>
-            )}
           </Step>
           )}
         </div>
@@ -545,9 +517,20 @@ export default function EnvironmentCheck() {
   );
 }
 
-function Step({ number, icon: Icon, title, done, children, disabled, testid }) {
+function Step({ number, icon: Icon, title, done, children, disabled, testid, nextLabel, isActive }) {
   return (
-    <div className={`border rounded-sm p-6 bg-white ${done ? "border-green-500" : disabled ? "border-slate-200 opacity-60" : "border-slate-300"}`} data-testid={testid}>
+    <div
+      className={`relative border rounded-sm p-6 bg-white ${done ? "border-green-500" : isActive ? "border-[#2563EB] ring-2 ring-[#2563EB]/20" : disabled ? "border-slate-200 opacity-60" : "border-slate-300"}`}
+      data-testid={testid}
+    >
+      {isActive && !done && (
+        <div
+          className="absolute -top-3 left-4 bg-[#2563EB] text-white text-[10px] font-mono font-black tracking-[0.2em] uppercase px-2 py-1 rounded-sm flex items-center gap-1 animate-pulse"
+          data-testid={`${testid}-active-pill`}
+        >
+          <ArrowRight size={10} /> Do this now
+        </div>
+      )}
       <div className="flex items-center gap-3">
         <div className={`h-8 w-8 flex items-center justify-center rounded-sm font-mono font-black text-xs ${done ? "bg-green-600 text-white" : "bg-[#0A2540] text-white"}`}>
           {done ? <CheckCircle2 size={14} /> : number}
@@ -556,6 +539,16 @@ function Step({ number, icon: Icon, title, done, children, disabled, testid }) {
         <Icon size={16} className="ml-auto text-slate-400" />
       </div>
       <div className="mt-5">{children}</div>
+      {done && nextLabel && (
+        <div
+          className="mt-5 pt-4 border-t border-dashed border-green-300 flex items-center gap-2 text-xs font-mono font-bold tracking-wider uppercase text-green-700"
+          data-testid={`${testid}-next-hint`}
+        >
+          <CheckCircle2 size={12} /> Done
+          <ArrowRight size={12} className="ml-1" />
+          <span className="text-[#2563EB]">Next: {nextLabel}</span>
+        </div>
+      )}
     </div>
   );
 }
