@@ -80,11 +80,16 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P2**: Embed Mobile QR directly into invite email to reduce onboarding friction
 - **P2**: "Device Preflight" panel on StudentGate (mic / cam / network test before commitment)
 - **P2**: MediaPipe FaceMesh refinement for gaze (vs. current FaceDetector)
-- **P3**: Wrap `/heartbeat` body in Pydantic `HeartbeatIn` model
+- **P2**: Admin "Duplicate Test" action (clone questions + proctoring → new batch/schedule)
+- **P3**: Wrap `/heartbeat` body in Pydantic `HeartbeatIn` model (currently accepts raw dict for backwards-compat — `network` field already validated)
 - **P3**: Move CORS middleware registration before `include_router` (style)
 
-## Recently resolved (Feb 2026 iteration 11 — carryover fixes)
-- ✅ **`InvalidStateError: Cannot close a closed AudioContext` in telemetry** — `VAD.stop()` (`frontend/src/lib/media.js`) is now fully idempotent: state-guarded `ctx.close()` (skips if `state === "closed"`), Promise rejection swallowed via `.catch()`, refs (`raf`, `src`, `analyser`, `ctx`) nulled after teardown so repeat calls from `resetPerQuestionState` + `finishAnswer` are no-ops.
+## Recently resolved (Feb 2026 iteration 11 — connection quality + disqualify + exports)
+- ✅ **Connection-quality meter (LiveTest HUD + Admin Live Monitor)**: new `/app/frontend/src/lib/netQuality.js` measures RTT via `/api/ping` + reads `navigator.connection` (downlink, effectiveType). Classifies into `good|fair|poor`. Pill in LiveTest header + pill on each Live Monitor card. Piggybacks on heartbeat so admins see shipboard Wi-Fi degradation in real time. Initial recording bitrate picked from the first measurement (safe — no mid-test MediaRecorder restarts). Sustained-poor warning toast after 30s.
+- ✅ **Disqualify / Reinstate candidate**: new `POST /admin/attempts/{id}/disqualify {reason}` + `POST /admin/attempts/{id}/reinstate`. DQ rows forced to the bottom of the ranksheet with red DQ badge + reason displayed. Accessible from both AdminAttemptGrade (red header button + DQ banner) and RanksheetPanel (per-row Disqualify button). Scores preserved on DQ so reinstate is lossless.
+- ✅ **Batch-wise Excel + PDF ranksheet export**: `/admin/tests/{id}/ranksheet/export.xlsx` (openpyxl — styled headers, DQ rows shaded) and `/admin/tests/{id}/ranksheet/export.pdf` (printable A3 landscape HTML with auto-print script — matches existing admin-manual pattern). Both accept optional `?batch=` filter. Wired into RanksheetPanel toolbar (batch dropdown + Excel/PDF buttons).
+- ✅ **VAD.stop() idempotent** (`frontend/src/lib/media.js`): state-guarded `ctx.close()` + Promise rejection swallowed + refs nulled, silences `InvalidStateError` telemetry noise.
+- 123/123 pytest regression GREEN (109 pre-existing + 14 new).
 
 ## Recently resolved (Feb 2026 iteration 10 — carryover fixes)
 - ✅ **"Test not found" stale-id regression — fixed forever** (user screenshot: admin tried to add a batch → got red "Test not found" toast):
