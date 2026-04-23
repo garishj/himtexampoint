@@ -463,24 +463,38 @@ export default function AdminAttemptGrade() {
 }
 
 function RecordingCard({ label, icon: Icon, path, token, attemptId, kind }) {
+  const [downloading, setDownloading] = useState(false);
   const download = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    toast.loading("Preparing download…", { id: `dl-${kind}` });
     try {
-      const API = process.env.REACT_APP_BACKEND_URL;
-      const res = await fetch(`${API}/api/admin/attempts/${attemptId}/download/${kind}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      // Extract filename the backend proposed so it includes the candidate name.
-      const cd = res.headers.get("Content-Disposition") || "";
+      // Use the shared axios instance (`adminApi()`) so the baseURL + auth
+      // header behave identically to every other admin call. The previous
+      // hand-rolled `fetch(...)` was firing a preflight against a URL the
+      // browser treated as cross-origin once deployed behind the reverse
+      // proxy, and we silently caught + discarded the error — the user
+      // saw the button click register but no download ever started.
+      const res = await adminApi().get(`/admin/attempts/${attemptId}/download/${kind}`, { responseType: "blob" });
+      const cd = res.headers["content-disposition"] || "";
       const m = cd.match(/filename="([^"]+)"/);
-      const blob = await res.blob();
-      const href = URL.createObjectURL(blob);
+      const href = URL.createObjectURL(res.data);
       const a = document.createElement("a");
       a.href = href;
       a.download = m ? m[1] : `${kind}.webm`;
+      document.body.appendChild(a);
       a.click();
+      document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(href), 2000);
-    } catch (_e) { /* silent */ }
+      toast.success(`Downloaded ${a.download}`, { id: `dl-${kind}` });
+    } catch (e) {
+      const msg = e?.response?.status
+        ? `Download failed (HTTP ${e.response.status})`
+        : (e?.message || "Download failed");
+      toast.error(msg, { id: `dl-${kind}` });
+    } finally {
+      setDownloading(false);
+    }
   };
   return (
     <div className="bg-white border border-slate-200 rounded-sm p-4">
@@ -490,10 +504,12 @@ function RecordingCard({ label, icon: Icon, path, token, attemptId, kind }) {
           {path && (
             <button
               onClick={download}
-              className="text-[10px] font-mono font-bold tracking-widest uppercase text-[#2563EB] hover:underline"
+              disabled={downloading}
+              type="button"
+              className="text-[10px] font-mono font-bold tracking-widest uppercase text-[#2563EB] hover:underline disabled:opacity-50"
               data-testid={`download-${kind}-btn`}
             >
-              Download
+              {downloading ? "Downloading…" : "Download"}
             </button>
           )}
           {path && <RecordingDot />}

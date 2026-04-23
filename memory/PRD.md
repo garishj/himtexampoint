@@ -84,6 +84,9 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P3**: Wrap `/heartbeat` body in Pydantic `HeartbeatIn` model (currently accepts raw dict for backwards-compat — `network` field already validated)
 - **P3**: Move CORS middleware registration before `include_router` (style)
 
+## Recently resolved (Feb 2026 iteration 19 — download button hotfix)
+- ✅ **Download button was silent-failing**: the hand-rolled `fetch()` in `RecordingCard` swallowed errors in a `catch (_e) {}` block. Rewrote to use the shared `adminApi()` axios instance with `responseType: "blob"` + proper toast-surfaced errors, disabled state while in-flight, and explicit DOM-attached `<a>` click for reliable download event firing. Verified via Playwright: click → `DOWNLOAD FIRED: Sunaina Sangeet_Webcam.webm`.
+
 ## Recently resolved (Feb 2026 iteration 18 — Student Guide v2 rewrite)
 - ✅ **Student Guide (`/app/backend/student_instructions.py`) rewritten** for the current flow:
   - Added mandatory **"Audio & Headset Rules"** section (#2): wired headsets / earphones only; AirPods, Bluetooth earbuds, wireless collar mics explicitly prohibited. Includes "if you only have wireless, remove them and use the built-in mic" guidance.
