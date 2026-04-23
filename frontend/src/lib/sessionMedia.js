@@ -45,7 +45,14 @@ export function startSessionWebcamRecording({ api, attemptId } = {}) {
     _webcamChunkUploader = makeChunkUploader({ api, attemptId, kind: "webcam" });
   }
   const onChunk = _webcamChunkUploader ? (blob) => _webcamChunkUploader.push(blob) : undefined;
-  _webcamRecorder = new ChunkedRecorder(_camStream, pickMime(true), { onChunk });
+  _webcamRecorder = new ChunkedRecorder(_camStream, pickMime(true), {
+    onChunk,
+    // ~250 kbps keeps a full 30-min session under 60 MB total and makes
+    // each 5-second timeslice chunk ~150 KB — small enough to upload in
+    // under a second on weak Wi-Fi even during an Object Storage outage
+    // where writes are going to local disk fallback.
+    videoBitsPerSecond: 250_000,
+  });
   _webcamRecorder.start();
   _recorderStarted = true;
   return _webcamRecorder;

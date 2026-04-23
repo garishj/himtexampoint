@@ -101,6 +101,15 @@ export default function EnvironmentCheck() {
   const isMacOs = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || "");
 
   const enableCam = async () => {
+    // Guard: don't start session recording until we have a real attempt.id,
+    // otherwise the ChunkedRecorder starts but chunks have nowhere to go —
+    // only the last chunk (i.e. the last ~5s before submit) ends up saved
+    // via the fallback path, leading to the "webcam is only 30 seconds"
+    // bug reported in WhatsApp (Garish Jerome, Apr 2026).
+    if (!attempt?.id) {
+      toast.error("Still preparing your exam session — please wait 2 seconds and retry.", { duration: 5000 });
+      return;
+    }
     try {
       const s = await getCamMicStream();
       const v = s.getVideoTracks();
@@ -119,7 +128,7 @@ export default function EnvironmentCheck() {
       // network drop loses at most a few seconds, not the entire session.
       if ((test?.proctoring_config || {}).webcam_recording !== false) {
         try {
-          startSessionWebcamRecording({ api, attemptId: attempt?.id });
+          startSessionWebcamRecording({ api, attemptId: attempt.id });
         } catch (e) { /* noop */ }
       }
       // The useEffect above binds the stream to BOTH preview video elements

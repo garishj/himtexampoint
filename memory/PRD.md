@@ -19,6 +19,17 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **Storage**: Emergent Object Storage (videos, audio, ID cards)
 - **Auth**: JWT admin login + one-time JWT student invite links
 
+## Implemented — 23 Apr 2026 evening (circuit breaker + low-bitrate recording)
+Root cause diagnosed for Garish Jerome's "webcam only recorded 30 seconds" + "360° preview is black" reports: during the Object Storage outage, every single PUT was taking ~7s (3 retries × 1/2/4s backoff) before falling back to disk. With a webcam chunk every 5s, the upload queue permanently grew, timed out at 45s per chunk, and only ~30s of the session survived.
+
+**Fixes**:
+- **Circuit breaker in `storage.py`**: after 2 consecutive cloud-PUT failures the breaker OPENS — all subsequent writes short-circuit straight to local disk (0 retries, ~0.15 s each vs ~7 s). After a 60 s cool-down it half-opens and probes Object Storage; on success normal cloud writes resume. Verified live with 20 chunks: first 2 took ~3.5s each (probing), the remaining 18 averaged **0.15s each** — well under the 5s timeslice.
+- **Webcam capture downsampled to 640×360 @ 15fps / 250 kbps**: `getCamMicStream()` + `sessionMedia.startSessionWebcamRecording`. A full 30-minute session now produces ~60 MB total and each 5 s chunk is ~150 KB — tiny enough to upload in under a second on shipboard Wi-Fi.
+- **Guard against `attempt?.id` being undefined in `EnvironmentCheck.jsx`**: if the candidate clicks "Enable Camera" before `/student/attempt/start` has returned, we now show a "please wait 2 seconds" toast instead of silently starting a recorder that has nowhere to upload chunks.
+- **Admin pill API** `/api/admin/health/storage` now exposes `circuit_breaker_open` so operators can see the breaker state at a glance.
+- **End-to-end verification**: real chunk upload → `recording-finalize` concatenates 20 chunks into a 2.2 MB final file in 0.12 s; 360° env-scan 1 MB upload succeeds, `/api/files/{path}` serves full + byte-range (206) with correct `video/webm` MIME. 31/31 regression tests pass.
+
+
 ## Implemented — 23 Apr 2026 (critical storage-outage resilience)
 - **Emergent Object Storage outage mitigation**: Confirmed live outage — PUT endpoint returning `500 Internal Server Error` 100% of attempts (init still works). Was blocking every ID upload, 360° scan video, chunked recording and answer audio.
 - **`storage.py` redesigned** with transparent **local-disk fallback** at `/app/backend/uploads/{path}`:

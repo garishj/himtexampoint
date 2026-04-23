@@ -1,8 +1,21 @@
 // Media helpers for HIMT: webcam/mic/screen streams + VAD + recorder.
 
 export async function getCamMicStream() {
+  // Low-resolution capture — the webcam recording is proctoring evidence
+  // only, not HD footage. 640×360 @ 15fps with ~250 kbps video produces
+  // ~2 MB per minute, survives flaky shipboard Wi-Fi, and still shows
+  // the candidate's face clearly enough to verify identity. Previously
+  // we asked for 1280×720 @ default bitrate (~2.5 Mbps) which generated
+  // ~20 MB/min and swamped the chunk uploader on weak networks — only
+  // the last ~30s of recording would make it to the server before the
+  // test ended.
   return navigator.mediaDevices.getUserMedia({
-    video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
+    video: {
+      width: { ideal: 640, max: 854 },
+      height: { ideal: 360, max: 480 },
+      frameRate: { ideal: 15, max: 20 },
+      facingMode: "user",
+    },
     audio: { echoCancellation: true, noiseSuppression: true, sampleRate: 44100 },
   });
 }

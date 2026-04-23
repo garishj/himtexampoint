@@ -44,6 +44,25 @@ _stats = {
     "last_err_at": None,     # ISO ts of most recent cloud write failure
     "last_err": None,        # human-readable last cloud error
 }
+# --- Circuit breaker ---------------------------------------------------
+# Why: when Emergent Object Storage is completely down every PUT takes the
+# full retry budget (~7s of 3 retries with 1/2/4s backoffs) before falling
+# back to disk. During a 30-minute exam that's 7s × hundreds of webcam +
+# answer chunks → timeouts → the chunk uploader only squeezes through
+# ~30s of recording before the test ends. We observed EXACTLY that symptom
+# in candidate Garish Jerome's session.
+# Solution: after N consecutive cloud PUT failures we OPEN the circuit
+# (writes go straight to local disk with zero retries) for COOL_DOWN_S.
+# After the cool-down we HALF-OPEN — send one probe write. On success the
+# circuit closes again and normal cloud writes resume; on failure the
+# breaker re-opens for another window.
+_CB_FAIL_THRESHOLD = 2          # consecutive failures to open breaker
+_CB_COOLDOWN_S = 60             # seconds to stay open before a probe
+_cb = {
+    "consec_failures": 0,
+    "opened_at": 0.0,           # time.monotonic() when breaker opened
+    "open": False,
+}
 # How many times to retry a PUT against Object Storage before falling back
 # to local disk. 3 retries with 1s / 2s / 4s delays gives the upstream ~7s
 # to recover from a transient flake while still keeping the end-to-end
@@ -115,12 +134,51 @@ def _read_local(path: str) -> Optional[Tuple[bytes, str]]:
     return fp.read_bytes(), ct
 
 
+def _cb_should_skip_cloud() -> bool:
+    """Returns True while the breaker is open AND we're still inside the
+    cool-down window (so we go straight to local disk without wasting 7s
+    on a doomed PUT). Half-opens automatically after cool-down."""
+    if not _cb["open"]:
+        return False
+    if time.monotonic() - _cb["opened_at"] < _CB_COOLDOWN_S:
+        return True
+    # Cool-down elapsed — half-open so the next call probes cloud storage.
+    _cb["open"] = False
+    _cb["consec_failures"] = 0
+    logger.info("storage circuit breaker half-open: probing cloud again")
+    return False
+
+
+def _cb_record_success():
+    _cb["consec_failures"] = 0
+    _cb["open"] = False
+
+
+def _cb_record_failure():
+    _cb["consec_failures"] += 1
+    if _cb["consec_failures"] >= _CB_FAIL_THRESHOLD and not _cb["open"]:
+        _cb["open"] = True
+        _cb["opened_at"] = time.monotonic()
+        logger.warning(
+            "storage circuit breaker OPEN after %d consecutive failures — "
+            "routing writes to local disk for %ds",
+            _cb["consec_failures"], _CB_COOLDOWN_S,
+        )
+
+
 def put_object(path: str, data: bytes, content_type: str) -> dict:
-    """Upload bytes. Retries Object Storage with exp backoff, then falls
-    back to local disk so the exam workflow continues even during a
-    platform outage.  Never raises."""
-    key = init_storage()
+    """Upload bytes. Retries Object Storage with exp backoff (gated by a
+    circuit breaker), then falls back to local disk so the exam workflow
+    continues even during a platform outage.  Never raises."""
     last_err: Optional[Exception] = None
+    # If the breaker is open, skip the cloud attempt entirely — saves the
+    # ~7s retry budget on every single chunk/file upload during an outage.
+    if _cb_should_skip_cloud():
+        logger.debug("storage breaker open; short-circuit to disk for %s", path)
+        _stats["local_writes"] += 1
+        return _write_local(path, data, content_type)
+
+    key = init_storage()
     if key:
         delay = 1.0
         for attempt in range(PUT_MAX_ATTEMPTS):
@@ -139,6 +197,7 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
                 resp.raise_for_status()
                 _stats["cloud_writes"] += 1
                 _stats["last_ok_at"] = datetime.now(timezone.utc).isoformat()
+                _cb_record_success()
                 return resp.json()
             except Exception as e:
                 last_err = e
@@ -149,12 +208,13 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
                 if attempt < PUT_MAX_ATTEMPTS - 1:
                     time.sleep(delay)
                     delay *= 2
+        _cb_record_failure()
     logger.error(
-        "put_object falling back to local disk for %s after %d attempts (last err=%s)",
-        path, PUT_MAX_ATTEMPTS, last_err,
+        "put_object falling back to local disk for %s (last err=%s)",
+        path, last_err,
     )
     _stats["last_err_at"] = datetime.now(timezone.utc).isoformat()
-    _stats["last_err"] = str(last_err) if last_err else "unknown"
+    _stats["last_err"] = str(last_err) if last_err else "cloud unreachable"
     _stats["local_writes"] += 1
     return _write_local(path, data, content_type)
 
@@ -189,6 +249,7 @@ def get_storage_health() -> dict:
         "last_ok_at": _stats["last_ok_at"],
         "last_err_at": _stats["last_err_at"],
         "last_err": _stats["last_err"],
+        "circuit_breaker_open": _cb["open"],
     }
 
 
