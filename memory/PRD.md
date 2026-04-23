@@ -19,6 +19,19 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **Storage**: Emergent Object Storage (videos, audio, ID cards)
 - **Auth**: JWT admin login + one-time JWT student invite links
 
+## Implemented — 23 Apr 2026 (critical storage-outage resilience)
+- **Emergent Object Storage outage mitigation**: Confirmed live outage — PUT endpoint returning `500 Internal Server Error` 100% of attempts (init still works). Was blocking every ID upload, 360° scan video, chunked recording and answer audio.
+- **`storage.py` redesigned** with transparent **local-disk fallback** at `/app/backend/uploads/{path}`:
+  - `put_object` retries Object Storage 3× with exp backoff (1s/2s/4s) and stale-key recovery on 403, then silently falls back to disk. Never raises.
+  - `get_object` and `get_object_range` prefer the local copy first (so files written during the outage are readable by admins immediately), then Object Storage.
+  - Range-request slicing implemented for disk-backed files → admin video scrubber still works on fallback-stored session recordings.
+  - Sidecar `.ct` files preserve content-type so served MIME stays correct.
+- **Uniform interface** — no callers changed. `save_upload`, `admin/student/public` routers, grading pipeline all keep working without edits.
+- **Verified end-to-end** through public env-scan upload → DB records updated → file retrievable via `/api/files/{path}` with both full and `Range` downloads.
+- Regression: 31/31 non-Whisper backend tests pass.
+- **Sent escalation to support@emergent.sh** (user action) — the root-cause fix lives on the Emergent Object Storage side.
+
+
 ## Implemented — 23 Apr 2026 (MobileEnvScan hotfix)
 - **Single-viewport mobile layout**: `MobileEnvScan.jsx` now uses `h-[100svh]` with `env(safe-area-inset-bottom)` padding so content fits in one view on every mobile browser without scrolling.
 - **Red "Start 360° Scan" button repositioned**: moved from the page-bottom edge (where Samsung/Android nav bars were clipping it) into a gradient overlay inside the camera preview — large, high-contrast, impossible to miss.

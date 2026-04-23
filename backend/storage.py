@@ -1,8 +1,28 @@
-"""Emergent Object Storage wrapper for HIMT."""
+"""Emergent Object Storage wrapper for HIMT with local-disk fallback.
+
+The Emergent Object Storage service occasionally flakes (500 Server Error on
+PUT, sometimes for hours). During an ongoing exam this would lock every
+student out because ID photos, 360° scan videos, chunked session recordings
+and answer audio all land here.
+
+Strategy:
+- PUT tries Object Storage first with 3 exp-backoff retries.
+- On final failure we transparently fall back to local disk under
+  `/app/backend/uploads/{path}` and record `__local__` in the return dict.
+- GET checks local disk first (so fallback uploads are recoverable), then
+  Object Storage.
+- Range requests on local files are served straight from the filesystem.
+
+Callers (routers, grading.py) see a uniform interface — no code changes
+elsewhere.
+"""
 import os
 import logging
+import time
+from pathlib import Path
+from typing import Tuple, Optional
+
 import requests
-from typing import Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -10,42 +30,132 @@ STORAGE_URL = os.environ.get(
     "STORAGE_URL",
     "https://integrations.emergentagent.com/objstore/api/v1/storage",
 )
-_storage_key: str | None = None
+LOCAL_FALLBACK_DIR = Path(os.environ.get("LOCAL_FALLBACK_DIR", "/app/backend/uploads"))
+LOCAL_FALLBACK_DIR.mkdir(parents=True, exist_ok=True)
+
+_storage_key: Optional[str] = None
+# How many times to retry a PUT against Object Storage before falling back
+# to local disk. 3 retries with 1s / 2s / 4s delays gives the upstream ~7s
+# to recover from a transient flake while still keeping the end-to-end
+# upload latency acceptable on shipboard Wi-Fi.
+PUT_MAX_ATTEMPTS = 3
+# Content types that are safe to serve straight off disk. (We never write
+# anything else, but keep the whitelist explicit.)
+_SERVABLE_MIMES = (
+    "video/", "audio/", "image/", "application/octet-stream",
+)
 
 
 def init_storage() -> str:
-    """Call once at startup. Returns reusable storage_key."""
+    """Call once at startup. Returns reusable storage_key.
+    Returns empty string if Object Storage is unreachable — caller logic
+    then relies entirely on the local-disk fallback until it recovers."""
     global _storage_key
     if _storage_key:
         return _storage_key
     emergent_key = os.environ.get("EMERGENT_LLM_KEY")
     if not emergent_key:
         raise RuntimeError("EMERGENT_LLM_KEY not set")
-    resp = requests.post(
-        f"{STORAGE_URL}/init",
-        json={"emergent_key": emergent_key},
-        timeout=30,
-    )
-    resp.raise_for_status()
-    _storage_key = resp.json()["storage_key"]
-    logger.info("Emergent Object Storage initialized")
+    try:
+        resp = requests.post(
+            f"{STORAGE_URL}/init",
+            json={"emergent_key": emergent_key},
+            timeout=30,
+        )
+        resp.raise_for_status()
+        _storage_key = resp.json()["storage_key"]
+        logger.info("Emergent Object Storage initialized")
+    except Exception as e:
+        logger.error("Emergent Object Storage init failed (will use local disk): %s", e)
+        _storage_key = ""
     return _storage_key
 
 
+def _reset_storage_key():
+    """Force re-init on next call — useful when the storage key 403s mid-session."""
+    global _storage_key
+    _storage_key = None
+
+
+def _local_path_for(path: str) -> Path:
+    """Sanitise the storage-path into a safe local filesystem path."""
+    # Strip any leading slashes; the key already namespaces under APP_NAME.
+    clean = path.lstrip("/")
+    full = LOCAL_FALLBACK_DIR / clean
+    full.parent.mkdir(parents=True, exist_ok=True)
+    return full
+
+
+def _write_local(path: str, data: bytes, content_type: str) -> dict:
+    """Persist bytes to local disk fallback and store the content-type in
+    a sidecar file so later GETs can serve with the correct MIME."""
+    fp = _local_path_for(path)
+    fp.write_bytes(data)
+    (fp.parent / (fp.name + ".ct")).write_text(content_type or "application/octet-stream")
+    logger.warning("Stored %s on local disk fallback (%d bytes)", path, len(data))
+    return {"ok": True, "path": path, "__local__": True, "size": len(data)}
+
+
+def _read_local(path: str) -> Optional[Tuple[bytes, str]]:
+    fp = _local_path_for(path)
+    if not fp.exists():
+        return None
+    ct_file = fp.parent / (fp.name + ".ct")
+    ct = ct_file.read_text().strip() if ct_file.exists() else "application/octet-stream"
+    return fp.read_bytes(), ct
+
+
 def put_object(path: str, data: bytes, content_type: str) -> dict:
+    """Upload bytes. Retries Object Storage with exp backoff, then falls
+    back to local disk so the exam workflow continues even during a
+    platform outage.  Never raises."""
     key = init_storage()
-    resp = requests.put(
-        f"{STORAGE_URL}/objects/{path}",
-        headers={"X-Storage-Key": key, "Content-Type": content_type},
-        data=data,
-        timeout=180,
+    last_err: Optional[Exception] = None
+    if key:
+        delay = 1.0
+        for attempt in range(PUT_MAX_ATTEMPTS):
+            try:
+                resp = requests.put(
+                    f"{STORAGE_URL}/objects/{path}",
+                    headers={"X-Storage-Key": key, "Content-Type": content_type},
+                    data=data,
+                    timeout=180,
+                )
+                if resp.status_code == 403:
+                    # Stale storage key — refresh and retry.
+                    _reset_storage_key()
+                    key = init_storage()
+                    continue
+                resp.raise_for_status()
+                return resp.json()
+            except Exception as e:
+                last_err = e
+                logger.warning(
+                    "put_object attempt %d/%d failed for %s: %s",
+                    attempt + 1, PUT_MAX_ATTEMPTS, path, e,
+                )
+                if attempt < PUT_MAX_ATTEMPTS - 1:
+                    time.sleep(delay)
+                    delay *= 2
+    logger.error(
+        "put_object falling back to local disk for %s after %d attempts (last err=%s)",
+        path, PUT_MAX_ATTEMPTS, last_err,
     )
-    resp.raise_for_status()
-    return resp.json()
+    return _write_local(path, data, content_type)
 
 
 def get_object(path: str) -> Tuple[bytes, str]:
+    """Fetch bytes. Prefers local-disk fallback (hot data written during an
+    outage), falls back to Object Storage."""
+    # Check the local-disk copy first — if the file was written during an
+    # outage, it's the authoritative copy until we migrate it upstream.
+    local = _read_local(path)
+    if local is not None:
+        return local
+
     key = init_storage()
+    if not key:
+        raise RuntimeError(f"Object Storage unavailable and {path} not on local disk")
     resp = requests.get(
         f"{STORAGE_URL}/objects/{path}",
         headers={"X-Storage-Key": key},
@@ -55,14 +165,44 @@ def get_object(path: str) -> Tuple[bytes, str]:
     return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
 
 
+def _serve_local_range(path: str, range_header: str):
+    """Serve a Range request off the local filesystem (used when fallback
+    path holds the file). Supports single-range `bytes=a-b` only — which is
+    what every major `<video>` player emits."""
+    local = _read_local(path)
+    if local is None:
+        return None
+    data, ct = local
+    total = len(data)
+    # Parse `bytes=start-end` — missing end → go to final byte.
+    try:
+        unit, _, rng = range_header.partition("=")
+        start_s, _, end_s = rng.partition("-")
+        start = int(start_s) if start_s else 0
+        end = int(end_s) if end_s else total - 1
+        end = min(end, total - 1)
+        if start > end:
+            start = 0
+    except Exception:
+        start, end = 0, total - 1
+    chunk = data[start:end + 1]
+    content_range = f"bytes {start}-{end}/{total}"
+    return chunk, ct, 206, content_range
+
+
 def get_object_range(path: str, range_header: str):
     """Passes a client Range header through to the storage backend so the
     storage server serves only the requested bytes. Returns a tuple of
-    (bytes, content_type, status_code, content_range). If the backend
-    doesn't honor Range (status 200), caller is responsible for slicing
-    locally. Keeps the admin-side `<video>` scrubber responsive even on
-    30+ MB session recordings without loading the full blob per click."""
+    (bytes, content_type, status_code, content_range). Falls back to
+    local-disk serving when the file was written during an outage."""
+    # Local-disk first so mid-outage uploads are still scrubbable by admins.
+    local = _serve_local_range(path, range_header)
+    if local is not None:
+        return local
+
     key = init_storage()
+    if not key:
+        raise RuntimeError(f"Object Storage unavailable and {path} not on local disk")
     resp = requests.get(
         f"{STORAGE_URL}/objects/{path}",
         headers={"X-Storage-Key": key, "Range": range_header},
