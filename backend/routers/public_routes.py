@@ -8,8 +8,12 @@ from typing import Optional
 
 from fastapi import APIRouter, File, HTTPException, Header, Query, Response, UploadFile
 
+import logging
+
 from core import db, now_iso, decode_token, save_upload, get_object
 from storage import get_object_range
+
+_log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -125,7 +129,10 @@ async def public_get_handoff(handoff_token: str):
 
 @router.post("/public/env-scan/{handoff_token}/upload")
 async def public_env_scan_upload(handoff_token: str, file: UploadFile = File(...)):
-    """Unauthenticated — the phone uploads the 10-second 360° video here."""
+    """Unauthenticated — the phone uploads the 10-second 360° video here.
+    On any storage failure we return 503 (not 500) so the client knows to
+    retry — the phone has exponential-backoff retries for transient
+    Emergent Object Storage flakes."""
     h = await db.env_scan_handoffs.find_one({"id": handoff_token})
     if not h:
         raise HTTPException(404, "Invalid or expired link")
@@ -133,7 +140,12 @@ async def public_env_scan_upload(handoff_token: str, file: UploadFile = File(...
         raise HTTPException(400, "Link already used")
 
     attempt_id = h["attempt_id"]
-    rec = await save_upload(file, "env_scan_videos", attempt_id)
+    try:
+        rec = await save_upload(file, "env_scan_videos", attempt_id)
+    except Exception as e:
+        _log.exception("env_scan upload failed for attempt=%s token=%s: %s", attempt_id, handoff_token, e)
+        # 503 tells the phone client this is transient and worth retrying.
+        raise HTTPException(503, f"Storage temporarily unavailable: {e}")
 
     await db.env_scan_handoffs.update_one(
         {"id": handoff_token},

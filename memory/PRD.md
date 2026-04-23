@@ -19,6 +19,13 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **Storage**: Emergent Object Storage (videos, audio, ID cards)
 - **Auth**: JWT admin login + one-time JWT student invite links
 
+## Implemented — 23 Apr 2026 (MobileEnvScan hotfix)
+- **Single-viewport mobile layout**: `MobileEnvScan.jsx` now uses `h-[100svh]` with `env(safe-area-inset-bottom)` padding so content fits in one view on every mobile browser without scrolling.
+- **Red "Start 360° Scan" button repositioned**: moved from the page-bottom edge (where Samsung/Android nav bars were clipping it) into a gradient overlay inside the camera preview — large, high-contrast, impossible to miss.
+- **360° upload resilience**: Added exponential-backoff retry (4 attempts: 1s, 2s, 4s) for the phone-side upload. Retained blob in memory so user doesn't need to re-record. Added "Try Again" button after retries exhausted. 404/400 errors (invalid/consumed links) short-circuit without pointless retries.
+- **Backend**: `public_env_scan_upload` now catches storage exceptions and returns **503** (not 500) so clients correctly treat Emergent Object Storage flakes as transient. Exceptions are logged with attempt_id + handoff_token for easier triage.
+
+
 ## Implemented — Feb 2026 (iteration 10)
 ### Refactor (this iteration)
 - **P0 Refactor**: `server.py` split from 1662 lines into 8 small, focused modules. All public URLs preserved — 0 regressions. Verified with 96/96 pytest (backend_test.py + test_iteration5_bugfixes.py + test_question_banks.py + test_refactor_regression.py).
