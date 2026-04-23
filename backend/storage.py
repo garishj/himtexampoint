@@ -19,6 +19,7 @@ elsewhere.
 import os
 import logging
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Tuple, Optional
 
@@ -34,6 +35,15 @@ LOCAL_FALLBACK_DIR = Path(os.environ.get("LOCAL_FALLBACK_DIR", "/app/backend/upl
 LOCAL_FALLBACK_DIR.mkdir(parents=True, exist_ok=True)
 
 _storage_key: Optional[str] = None
+# Track the health of the upstream Object Storage so the Admin Dashboard
+# can surface a degraded-storage indicator at a glance.
+_stats = {
+    "cloud_writes": 0,
+    "local_writes": 0,
+    "last_ok_at": None,      # ISO ts of most recent successful cloud write
+    "last_err_at": None,     # ISO ts of most recent cloud write failure
+    "last_err": None,        # human-readable last cloud error
+}
 # How many times to retry a PUT against Object Storage before falling back
 # to local disk. 3 retries with 1s / 2s / 4s delays gives the upstream ~7s
 # to recover from a transient flake while still keeping the end-to-end
@@ -127,6 +137,8 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
                     key = init_storage()
                     continue
                 resp.raise_for_status()
+                _stats["cloud_writes"] += 1
+                _stats["last_ok_at"] = datetime.now(timezone.utc).isoformat()
                 return resp.json()
             except Exception as e:
                 last_err = e
@@ -141,7 +153,43 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
         "put_object falling back to local disk for %s after %d attempts (last err=%s)",
         path, PUT_MAX_ATTEMPTS, last_err,
     )
+    _stats["last_err_at"] = datetime.now(timezone.utc).isoformat()
+    _stats["last_err"] = str(last_err) if last_err else "unknown"
+    _stats["local_writes"] += 1
     return _write_local(path, data, content_type)
+
+
+def get_storage_health() -> dict:
+    """Snapshot of Object Storage health + how many files are currently
+    sitting on the local-disk fallback. Feeds the Admin Dashboard pill."""
+    local_count = 0
+    local_bytes = 0
+    if LOCAL_FALLBACK_DIR.exists():
+        for p in LOCAL_FALLBACK_DIR.rglob("*"):
+            if p.is_file() and not p.name.endswith(".ct"):
+                local_count += 1
+                try:
+                    local_bytes += p.stat().st_size
+                except OSError:
+                    pass
+    # Degraded if:
+    #  - we've had any local fallback writes OR
+    #  - there are files on disk pending backfill OR
+    #  - last cloud write attempt was an error and there's been no success since
+    last_ok = _stats.get("last_ok_at")
+    last_err = _stats.get("last_err_at")
+    recently_failing = bool(last_err) and (not last_ok or last_err > last_ok)
+    degraded = _stats["local_writes"] > 0 or local_count > 0 or recently_failing
+    return {
+        "status": "degraded" if degraded else "healthy",
+        "cloud_writes": _stats["cloud_writes"],
+        "local_writes": _stats["local_writes"],
+        "pending_local_files": local_count,
+        "pending_local_bytes": local_bytes,
+        "last_ok_at": _stats["last_ok_at"],
+        "last_err_at": _stats["last_err_at"],
+        "last_err": _stats["last_err"],
+    }
 
 
 def get_object(path: str) -> Tuple[bytes, str]:

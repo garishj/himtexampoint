@@ -8,6 +8,7 @@ from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Response, UploadFile
 
 from core import db, now_iso, hash_pwd, check_pwd, make_token, require_admin, get_object
+from storage import get_storage_health
 from models import (
     AdminLoginIn, TestIn, TestPatchIn, QuestionBankIn, QuestionIn, InviteIn, HumanGradeIn,
     DisqualifyIn,
@@ -876,6 +877,14 @@ async def ranksheet_export_pdf(test_id: str, batch: Optional[str] = None, admin=
 @router.post("/admin/health")
 async def admin_health(admin=Depends(require_admin)):
     return {"ok": True, "admin": admin["email"]}
+
+
+@router.get("/admin/health/storage")
+async def admin_storage_health(admin=Depends(require_admin)):
+    """Live view of upstream Object Storage health for the dashboard pill.
+    `status`=healthy when every upload is landing in the cloud; `degraded`
+    when uploads have had to fall back to local disk."""
+    return get_storage_health()
 
 
 @router.get("/admin/docs/student-instructions")

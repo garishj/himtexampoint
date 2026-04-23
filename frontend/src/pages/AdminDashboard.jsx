@@ -21,6 +21,7 @@ import {
   LogOut, Plus, ClipboardList, UsersRound, Trophy,
   Copy, Trash2, Pencil, Mail, Link as LinkIcon, Bot, Upload, Download,
   CheckCircle2, Activity, ListChecks, Library, X, Wifi, WifiOff, Ban, FileSpreadsheet, FileText,
+  Cloud, CloudOff,
 } from "lucide-react";
 
 const emptyTest = {
@@ -65,6 +66,53 @@ const toDatetimeLocal = (iso) => toISTDatetimeLocal(iso);
 const fromDatetimeLocal = (local) => fromISTDatetimeLocal(local);
 
 const emptyQuestion = { text: "", key_concepts: [], ideal_answer: "", max_score: 10 };
+
+// ---------- Storage Health Pill ----------
+// Polls /admin/health/storage every 30s. Turns amber when uploads have had
+// to fall back to local disk — signal to admins that Emergent Object
+// Storage is flaking and the exam portal is running on the safety net.
+function StorageHealthPill() {
+  const [h, setH] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const { data } = await adminApi().get("/admin/health/storage");
+        if (!cancelled) setH(data);
+      } catch (e) { /* silent */ }
+    };
+    tick();
+    const id = setInterval(tick, 30_000);
+    return () => { cancelled = true; clearInterval(id); };
+  }, []);
+  if (!h) return null;
+  const degraded = h.status === "degraded";
+  const title = degraded
+    ? `Object Storage is flaky — ${h.pending_local_files} file(s) saved to local disk. Email support@emergent.sh.`
+    : `Object Storage healthy — ${h.cloud_writes} cloud uploads this session.`;
+  return (
+    <div
+      title={title}
+      data-testid="storage-health-pill"
+      className={[
+        "flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border",
+        degraded
+          ? "bg-amber-50 border-amber-300 text-amber-800"
+          : "bg-emerald-50 border-emerald-300 text-emerald-800",
+      ].join(" ")}
+    >
+      {degraded ? <CloudOff size={12} /> : <Cloud size={12} />}
+      <span className="uppercase tracking-wider">
+        Storage: {degraded ? "Degraded" : "OK"}
+      </span>
+      {degraded && h.pending_local_files > 0 && (
+        <span className="ml-1 bg-amber-200 text-amber-900 px-1.5 rounded-sm">
+          {h.pending_local_files}
+        </span>
+      )}
+    </div>
+  );
+}
 
 export default function AdminDashboard() {
   const nav = useNavigate();
@@ -203,6 +251,7 @@ export default function AdminDashboard() {
             <Overline>Evaluator Console</Overline>
           </div>
           <div className="flex items-center gap-4">
+            <StorageHealthPill />
             <div className="text-xs font-mono text-slate-600" data-testid="admin-email-display">{admin.email}</div>
             <Button
               variant="outline"
