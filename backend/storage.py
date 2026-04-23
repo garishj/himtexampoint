@@ -53,3 +53,26 @@ def get_object(path: str) -> Tuple[bytes, str]:
     )
     resp.raise_for_status()
     return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
+
+
+def get_object_range(path: str, range_header: str):
+    """Passes a client Range header through to the storage backend so the
+    storage server serves only the requested bytes. Returns a tuple of
+    (bytes, content_type, status_code, content_range). If the backend
+    doesn't honor Range (status 200), caller is responsible for slicing
+    locally. Keeps the admin-side `<video>` scrubber responsive even on
+    30+ MB session recordings without loading the full blob per click."""
+    key = init_storage()
+    resp = requests.get(
+        f"{STORAGE_URL}/objects/{path}",
+        headers={"X-Storage-Key": key, "Range": range_header},
+        timeout=120,
+    )
+    if resp.status_code not in (200, 206):
+        resp.raise_for_status()
+    return (
+        resp.content,
+        resp.headers.get("Content-Type", "application/octet-stream"),
+        resp.status_code,
+        resp.headers.get("Content-Range"),
+    )

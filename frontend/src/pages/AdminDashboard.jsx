@@ -77,11 +77,16 @@ export default function AdminDashboard() {
   const [ranksheet, setRanksheet] = useState(null);
   const [banks, setBanks] = useState([]);
   const [tab, setTab] = useState("tests");
+  // Loading flag — prevents the "No tests yet" empty state from flashing
+  // during a slow initial /admin/tests fetch (reported in a real admin
+  // screenshot where a transient network lag showed an all-zeros portal).
+  const [testsLoading, setTestsLoading] = useState(true);
 
   const api = adminApi();
 
   const loadTests = async () => {
     try {
+      setTestsLoading(true);
       const { data } = await api.get("/admin/tests");
       setTests(data);
       // Reconcile activeTestId against the server's current list. If the
@@ -95,6 +100,8 @@ export default function AdminDashboard() {
       });
     } catch (e) {
       toast.error("Failed to load tests");
+    } finally {
+      setTestsLoading(false);
     }
   };
 
@@ -111,29 +118,30 @@ export default function AdminDashboard() {
     if (!activeTestId) return;
     (async () => {
       try {
-        // "all" pseudo-value lets admins see every attempt across every test
-        // (primary complaint: "old test records disappear"). Invites + Rank
-        // Sheet stay per-test because they're inherently single-test scoped;
-        // those tabs show a "pick a single test" hint when activeTestId=all.
+        // Lazy per-tab fetching — only pull the data the current tab
+        // actually needs. Prior behaviour fired /invites + /attempts +
+        // /ranksheet in parallel on every test change, which made the
+        // whole portal feel heavy on slow connections.
         if (activeTestId === "all") {
-          const att = await api.get("/admin/attempts");
-          setAttempts(att.data);
-          setInvites([]);
-          setRanksheet(null);
-          setQuestions([]);
+          if (tab === "attempts") {
+            const att = await api.get("/admin/attempts");
+            setAttempts(att.data);
+          }
+          setInvites([]); setRanksheet(null); setQuestions([]);
           return;
         }
-        const [inv, att, rs] = await Promise.all([
-          api.get(`/admin/tests/${activeTestId}/invites`),
-          api.get(`/admin/attempts?test_id=${activeTestId}`),
-          api.get(`/admin/tests/${activeTestId}/ranksheet`),
-        ]);
-        setInvites(inv.data);
-        setAttempts(att.data);
-        setRanksheet(rs.data);
-        // Effective question count = sum of selections + specifics
         const t = tests.find((x) => x.id === activeTestId);
         setQuestions(new Array(t?.question_count_actual || 0));
+        if (tab === "invites") {
+          const inv = await api.get(`/admin/tests/${activeTestId}/invites`);
+          setInvites(inv.data);
+        } else if (tab === "attempts") {
+          const att = await api.get(`/admin/attempts?test_id=${activeTestId}`);
+          setAttempts(att.data);
+        } else if (tab === "rank") {
+          const rs = await api.get(`/admin/tests/${activeTestId}/ranksheet`);
+          setRanksheet(rs.data);
+        }
       } catch (e) {
         // If the selected test vanished (deleted elsewhere / stale id), drop
         // the selection silently and re-sync the list. Prevents a cascade of
@@ -147,7 +155,7 @@ export default function AdminDashboard() {
       }
     })();
     // eslint-disable-next-line
-  }, [activeTestId, tests]);
+  }, [activeTestId, tab]);
 
   const logout = () => {
     localStorage.removeItem("himt_admin_token");
@@ -283,7 +291,7 @@ export default function AdminDashboard() {
           </TabsList>
 
           <TabsContent value="tests">
-            <TestsTable tests={tests} onChange={loadTests} activeId={activeTestId} onSelect={setActiveTestId} banks={banks} />
+            <TestsTable tests={tests} loading={testsLoading} onChange={loadTests} activeId={activeTestId} onSelect={setActiveTestId} banks={banks} />
           </TabsContent>
           <TabsContent value="banks">
             <QuestionBanksPanel banks={banks} onChange={loadBanks} />
@@ -525,7 +533,7 @@ function TestDialog({ test, onSaved, banks = [] }) {
   );
 }
 
-function TestsTable({ tests, onChange, activeId, onSelect, banks = [] }) {
+function TestsTable({ tests, loading = false, onChange, activeId, onSelect, banks = [] }) {
   const api = adminApi();
   const remove = async (id) => {
     if (!window.confirm("Delete this test and its questions?")) return;
@@ -533,6 +541,14 @@ function TestsTable({ tests, onChange, activeId, onSelect, banks = [] }) {
     toast.success("Deleted");
     onChange();
   };
+  if (loading && !tests.length) {
+    return (
+      <div className="mt-6 bg-white border border-slate-200 rounded-sm p-10 text-center" data-testid="tests-loading">
+        <div className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-slate-200 border-t-[#0A2540]" />
+        <div className="mt-3 text-xs font-mono text-slate-500 tracking-widest uppercase">Loading tests…</div>
+      </div>
+    );
+  }
   if (!tests.length) return <EmptyState title="No tests yet" desc="Create your first test to get started." />;
   return (
     <div className="mt-6 bg-white border border-slate-200 rounded-sm overflow-hidden" data-testid="tests-table">

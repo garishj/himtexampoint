@@ -137,8 +137,13 @@ async def start_attempt(student=Depends(require_student)):
         raise HTTPException(403, "Token already used")
 
     questions = await resolve_questions_for_test(test)
-    if not (test.get("question_selections") or test.get("specific_question_ids")):
-        questions = questions[: max(1, int(test.get("question_count") or len(questions)))]
+    # Always enforce question_count as a HARD cap — regardless of whether
+    # questions came from specific_question_ids, bank selections, or both.
+    # Admins set a number and expect EXACTLY that many questions (reported
+    # bug: admin set 10, candidate got 17 due to overlapping bank selections).
+    desired = int(test.get("question_count") or 0)
+    if desired > 0:
+        questions = questions[:desired]
     selected = questions
 
     attempt = {

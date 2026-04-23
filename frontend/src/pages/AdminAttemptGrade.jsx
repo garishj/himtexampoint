@@ -245,12 +245,16 @@ export default function AdminAttemptGrade() {
             icon={Video}
             path={attempt.webcam_recording_path}
             token={token}
+            attemptId={attempt.id}
+            kind="webcam"
           />
           <RecordingCard
             label="Screen Recording"
             icon={Monitor}
             path={attempt.screen_recording_path}
             token={token}
+            attemptId={attempt.id}
+            kind="screen"
           />
         </div>
 
@@ -458,12 +462,42 @@ export default function AdminAttemptGrade() {
   );
 }
 
-function RecordingCard({ label, icon: Icon, path, token }) {
+function RecordingCard({ label, icon: Icon, path, token, attemptId, kind }) {
+  const download = async () => {
+    try {
+      const API = process.env.REACT_APP_BACKEND_URL;
+      const res = await fetch(`${API}/api/admin/attempts/${attemptId}/download/${kind}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      // Extract filename the backend proposed so it includes the candidate name.
+      const cd = res.headers.get("Content-Disposition") || "";
+      const m = cd.match(/filename="([^"]+)"/);
+      const blob = await res.blob();
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = m ? m[1] : `${kind}.webm`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(href), 2000);
+    } catch (_e) { /* silent */ }
+  };
   return (
     <div className="bg-white border border-slate-200 rounded-sm p-4">
       <div className="flex items-center justify-between">
         <Overline><Icon size={12} className="inline mr-1" /> {label}</Overline>
-        {path && <RecordingDot />}
+        <div className="flex items-center gap-2">
+          {path && (
+            <button
+              onClick={download}
+              className="text-[10px] font-mono font-bold tracking-widest uppercase text-[#2563EB] hover:underline"
+              data-testid={`download-${kind}-btn`}
+            >
+              Download
+            </button>
+          )}
+          {path && <RecordingDot />}
+        </div>
       </div>
       {path ? (
         <video controls preload="metadata" playsInline src={fileUrl(path, token)} className="w-full mt-3 rounded-sm bg-black" />

@@ -7,7 +7,7 @@ from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Response, UploadFile
 
-from core import db, now_iso, hash_pwd, check_pwd, make_token, require_admin
+from core import db, now_iso, hash_pwd, check_pwd, make_token, require_admin, get_object
 from models import (
     AdminLoginIn, TestIn, TestPatchIn, QuestionBankIn, QuestionIn, InviteIn, HumanGradeIn,
     DisqualifyIn,
@@ -574,6 +574,43 @@ async def human_grade(attempt_id: str, body: HumanGradeIn, admin=Depends(require
         }},
     )
     return await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+
+
+@router.get("/admin/attempts/{attempt_id}/download/{kind}")
+async def download_recording(attempt_id: str, kind: str, admin=Depends(require_admin)):
+    """Download a candidate's recording with a candidate-named filename.
+    `kind` ∈ { webcam | screen | env_scan | id_card }. Returns the file
+    bytes with a `Content-Disposition: attachment; filename="Kirtan S Vakil_Webcam.webm"`
+    header so admins can archive per-candidate artifacts in one click."""
+    a = await db.attempts.find_one({"id": attempt_id}, {"_id": 0})
+    if not a:
+        raise HTTPException(404, "Attempt not found")
+    path_map = {
+        "webcam": a.get("webcam_recording_path"),
+        "screen": a.get("screen_recording_path"),
+        "env_scan": a.get("env_scan_video_path"),
+        "id_card": a.get("id_card_path"),
+    }
+    path = path_map.get(kind)
+    if not path:
+        raise HTTPException(404, f"No {kind} recording available for this attempt")
+    data, ct = get_object(path)
+    ext_map = {"webcam": "webm", "screen": "webm", "env_scan": "webm", "id_card": "jpg"}
+    ext = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ext_map.get(kind, "bin")
+    # Safe filename from the candidate name — strip characters that break
+    # Content-Disposition on Windows / macOS file systems.
+    import re as _re
+    name = _re.sub(r"[^A-Za-z0-9 _.-]", "", a.get("student_name") or "candidate").strip() or "candidate"
+    label = {"webcam": "Webcam", "screen": "Screen", "env_scan": "360_Room_Scan", "id_card": "ID_Card"}.get(kind, kind.title())
+    filename = f"{name}_{label}.{ext}"
+    return Response(
+        content=data,
+        media_type=ct,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-cache",
+        },
+    )
 
 
 @router.post("/admin/attempts/{attempt_id}/regrade-ai")

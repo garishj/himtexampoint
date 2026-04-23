@@ -9,6 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, File, HTTPException, Header, Query, Response, UploadFile
 
 from core import db, now_iso, decode_token, save_upload, get_object
+from storage import get_object_range
 
 router = APIRouter()
 
@@ -42,41 +43,59 @@ async def download_file(
         attempt = await db.attempts.find_one({"id": rec["attempt_id"]})
         if not attempt or attempt.get("token_id") != p["sub"]:
             raise HTTPException(403, "Not owner")
-    data, ct = get_object(path)
-    media_type = rec.get("content_type") or ct or "application/octet-stream"
-    total = len(data)
-
     # Parse the Range header (e.g., "bytes=0-1023" or "bytes=1024-"). Any
     # unparseable range falls through to a full 200 OK response, matching
     # RFC 7233 behavior — browsers handle that gracefully too.
     if range_header and range_header.lower().startswith("bytes="):
+        # Prefer backend-native range (object storage slices the bytes
+        # server-side → no full-file load on every scrub click). Falls
+        # back to in-memory slicing if the storage backend returned 200.
         try:
-            spec = range_header.split("=", 1)[1].strip()
-            start_s, end_s = (spec.split("-", 1) + [""])[:2]
-            start = int(start_s) if start_s else 0
-            # If the client sends "bytes=0-", serve the rest of the file.
-            # Cap chunk size at 4 MB so the backend stays responsive even
-            # when a client asks for the whole video in one range.
-            end = int(end_s) if end_s else min(total - 1, start + 4 * 1024 * 1024 - 1)
-            end = min(end, total - 1)
-            if start > end or start >= total:
-                raise ValueError("range not satisfiable")
-            chunk = data[start : end + 1]
-            return Response(
-                content=chunk,
-                status_code=206,
-                media_type=media_type,
-                headers={
-                    "Content-Range": f"bytes {start}-{end}/{total}",
-                    "Accept-Ranges": "bytes",
-                    "Content-Length": str(len(chunk)),
-                    "Cache-Control": "private, max-age=300",
-                },
-            )
+            data, ct, sc, cr = get_object_range(path, range_header)
+            media_type = rec.get("content_type") or ct or "application/octet-stream"
+            if sc == 206 and cr:
+                return Response(
+                    content=data,
+                    status_code=206,
+                    media_type=media_type,
+                    headers={
+                        "Content-Range": cr,
+                        "Accept-Ranges": "bytes",
+                        "Content-Length": str(len(data)),
+                        "Cache-Control": "private, max-age=300",
+                    },
+                )
+            # Backend didn't honor Range — slice locally.
+            total = len(data)
+            try:
+                spec = range_header.split("=", 1)[1].strip()
+                start_s, end_s = (spec.split("-", 1) + [""])[:2]
+                start = int(start_s) if start_s else 0
+                end = int(end_s) if end_s else min(total - 1, start + 4 * 1024 * 1024 - 1)
+                end = min(end, total - 1)
+                if start > end or start >= total:
+                    raise ValueError("range not satisfiable")
+                chunk = data[start : end + 1]
+                return Response(
+                    content=chunk,
+                    status_code=206,
+                    media_type=media_type,
+                    headers={
+                        "Content-Range": f"bytes {start}-{end}/{total}",
+                        "Accept-Ranges": "bytes",
+                        "Content-Length": str(len(chunk)),
+                        "Cache-Control": "private, max-age=300",
+                    },
+                )
+            except Exception:
+                # Fall through to full-body response below.
+                pass
         except Exception:
-            # Fall through to the full-body response below.
             pass
 
+    data, ct = get_object(path)
+    media_type = rec.get("content_type") or ct or "application/octet-stream"
+    total = len(data)
     return Response(
         content=data,
         media_type=media_type,

@@ -122,47 +122,57 @@ export class ChunkedRecorder {
  *   await api.post(`/student/attempt/${attemptId}/recording-finalize`,
  *                  new URLSearchParams({ kind: "webcam" }));
  */
-export function makeChunkUploader({ api, attemptId, kind }) {
+export function makeChunkUploader({ api, attemptId, kind, onQueueChange }) {
   let nextIdx = 0;
   let queue = [];
   let active = false;
+  const notify = () => { try { onQueueChange && onQueueChange(queue.length); } catch (_e) {} };
 
   const flush = async () => {
     if (active) return;
     active = true;
+    notify();
     while (queue.length > 0) {
       const { blob, idx } = queue.shift();
+      notify();
       try {
         const fd = new FormData();
         fd.append("kind", kind);
         fd.append("idx", String(idx));
         fd.append("file", new File([blob], `chunk-${idx}.webm`, { type: blob.type || "video/webm" }));
-        // 2× internal retry with backoff — outer drain() still waits for us.
+        // Extended retry with exponential backoff — targets low-signal
+        // shipboard Wi-Fi where a single retry wasn't enough (reported:
+        // "students with low network couldn't take the test"). Up to
+        // 5 attempts with 800ms → 12.8s backoff; the queue survives
+        // transient disconnects in-memory for the duration of the test.
         let lastErr = null;
-        for (let i = 1; i <= 2; i++) {
+        for (let i = 1; i <= 5; i++) {
           try {
-            await api.post(`/student/attempt/${attemptId}/recording-chunk`, fd);
+            await api.post(`/student/attempt/${attemptId}/recording-chunk`, fd, { timeout: 45_000 });
             lastErr = null;
             break;
           } catch (e) {
             lastErr = e;
-            if (i < 2) await new Promise((r) => setTimeout(r, 800 * i));
+            if (i < 5) await new Promise((r) => setTimeout(r, 800 * Math.pow(2, i - 1)));
           }
         }
-        if (lastErr) console.warn(`[chunk-upload] ${kind} chunk ${idx} failed`, lastErr);
+        if (lastErr) console.warn(`[chunk-upload] ${kind} chunk ${idx} failed after 5 retries`, lastErr);
       } catch (e) {
         console.warn(`[chunk-upload] ${kind} chunk dispatch error`, e);
       }
     }
     active = false;
+    notify();
   };
 
   return {
     push(blob) {
       queue.push({ blob, idx: nextIdx++ });
+      notify();
       // Fire a drain but don't await — MediaRecorder callback must return fast.
       flush();
     },
+    pendingCount() { return queue.length + (active ? 1 : 0); },
     async drain() {
       // Wait until queue is empty AND no in-flight upload.
       while (queue.length > 0 || active) {

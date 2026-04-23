@@ -12,6 +12,7 @@ import {
   getSessionWebcamChunkUploader,
 } from "../lib/sessionMedia";
 import { startMonitor as startNetMonitor, measureOnce as measureNetOnce, suggestBitrate } from "../lib/netQuality";
+import { startMicHealthMonitor } from "../lib/micHealth";
 import { Button } from "../components/ui/button";
 import { Progress } from "../components/ui/progress";
 import { Logo, Overline, RecordingDot, VoiceWave } from "../components/himt/Primitives";
@@ -57,6 +58,15 @@ export default function LiveTest() {
   const netSampleRef = useRef(null);
   const poorSinceRef = useRef(null);
   const [netQuality, setNetQuality] = useState({ quality: "good", ping_ms: null, downlink_mbps: null });
+  const micHealthRef = useRef(null);
+  // Bluetooth earpod / USB headset users were losing their mic silently mid-test.
+  // `micWarning` drives a persistent banner so they can re-select the mic from
+  // the OS sound settings before continuing. Auto-clears when audio resumes.
+  const [micWarning, setMicWarning] = useState(null);
+  // Live chunk-queue depth (unsynced recording bytes). Displayed in the
+  // HUD so low-signal candidates can see their uploads are catching up
+  // instead of assuming the test is frozen.
+  const [chunkQueueDepth, setChunkQueueDepth] = useState(0);
 
   // --- Atomic state refs (updated SYNCHRONOUSLY before React state) -----
   // React's setState is async, so guarding concurrent transitions with
@@ -191,6 +201,33 @@ export default function LiveTest() {
     return () => { try { mon.stop(); } catch (_e) { /* noop */ } };
   }, [attempt, token]);
 
+  // Mic-health monitor: catches Bluetooth earpod / USB headset failures
+  // where the track silently dies or switches to a non-functional input.
+  // Runs against the session cam/mic stream (same one feeding the recorder).
+  useEffect(() => {
+    if (!attempt) return undefined;
+    const s = getSessionCamStream();
+    if (!s) return undefined;
+    const mon = startMicHealthMonitor(s, {
+      onSilent: () => {
+        setMicWarning("Your microphone is silent. If you just connected or disconnected earpods/headphones, please select the correct microphone from your OS sound settings — your voice is NOT being recorded.");
+        reportClientError("mic-silent", { message: "Sustained near-zero mic RMS detected" });
+      },
+      onTrackEnded: () => {
+        setMicWarning("Your microphone disconnected. Reconnect your earpods/headphones or switch to the built-in microphone in your OS sound settings, then click any question to continue.");
+        reportClientError("mic-track-ended", { message: "Audio track ended mid-test" });
+      },
+      onDeviceChange: () => {
+        // A device (dis)connected — just notify, don't block. The silence
+        // check above will escalate to a full warning if this actually
+        // broke audio capture.
+        toast.info("Audio device change detected. Verify you're speaking into the correct mic.", { id: "devicechange", duration: 5000 });
+      },
+    });
+    micHealthRef.current = mon;
+    return () => { try { mon.stop(); } catch (_e) {} };
+  }, [attempt, reportClientError]);
+
   // Lockdown: fullscreen, visibility, blur listeners — gated per proctoring_config
   useEffect(() => {
     if (!test) return;
@@ -324,7 +361,10 @@ export default function LiveTest() {
             ip: clientIp,
           });
           watermarkedScreenRef.current = wm;
-          const screenUploader = makeChunkUploader({ api, attemptId: attempt.id, kind: "screen" });
+          const screenUploader = makeChunkUploader({
+            api, attemptId: attempt.id, kind: "screen",
+            onQueueChange: (n) => setChunkQueueDepth(n),
+          });
           screenChunkUploaderRef.current = screenUploader;
           // One-shot network probe → conservative initial bitrate for
           // shipboard/flaky Wi-Fi. Falls back to "good" defaults if the
@@ -835,6 +875,40 @@ export default function LiveTest() {
             </p>
           </div>
 
+          {/* What to expect — TTR + question-count reminder. Students
+              reported they were unclear what to do when a question
+              appeared ("do I type? do I speak? how long?"). This makes
+              the rules concrete BEFORE they commit. */}
+          <div
+            className="mt-6 p-5 bg-[#0A2540] text-white rounded-sm"
+            data-testid="what-to-expect-card"
+          >
+            <div className="text-[10px] font-mono font-bold tracking-[0.2em] uppercase text-sky-300">
+              What to expect
+            </div>
+            <div className="mt-3 grid sm:grid-cols-2 gap-4">
+              <div>
+                <div className="font-mono font-black text-4xl tracking-tight text-sky-300">
+                  {test?.ttr_seconds ?? 5}s
+                </div>
+                <div className="text-xs font-mono mt-1 text-slate-300 leading-relaxed">
+                  Response time per question. <b className="text-white">Start speaking within {test?.ttr_seconds ?? 5} seconds</b> of each question appearing, or it auto-skips.
+                </div>
+              </div>
+              <div>
+                <div className="font-mono font-black text-4xl tracking-tight text-sky-300">
+                  {questions.length || "—"}
+                </div>
+                <div className="text-xs font-mono mt-1 text-slate-300 leading-relaxed">
+                  Questions total. Answer them one at a time — the next question loads automatically when you finish speaking.
+                </div>
+              </div>
+            </div>
+            <div className="mt-4 pt-4 border-t border-white/10 text-xs font-mono text-slate-300">
+              <b className="text-amber-300">Answer out loud.</b> There is no typing. Speak clearly into your microphone; your voice is transcribed live and graded.
+            </div>
+          </div>
+
           {/* macOS callout — reminds candidates they need System Settings →
               Screen Recording permission granted + Chrome restarted. Shown
               only when the OS is macOS. */}
@@ -899,6 +973,16 @@ export default function LiveTest() {
               <Mic size={14} /> Mic
             </div>
             <NetQualityPill q={netQuality} />
+            {chunkQueueDepth > 2 && (
+              <div
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded-sm border text-[10px] font-mono font-bold uppercase tracking-wider bg-amber-50 text-amber-700 border-amber-200"
+                title="Recording chunks are queued for upload — keep answering, uploads are retrying in the background."
+                data-testid="chunk-queue-pill"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
+                Uploading · {chunkQueueDepth}
+              </div>
+            )}
             <div className="text-xs font-mono text-slate-500">
               Q {qIndex + 1}/{questions.length}
             </div>
@@ -949,7 +1033,13 @@ export default function LiveTest() {
                 {String(ttrLeft).padStart(2, "0")}
               </div>
               <div className="text-sm text-slate-500 mt-2 font-mono">seconds</div>
-              <div className="mt-10">
+              <div
+                className="mt-5 px-4 py-2 bg-[#2563EB] text-white rounded-sm text-sm font-bold animate-pulse"
+                data-testid="speak-now-prompt"
+              >
+                → Speak your answer now
+              </div>
+              <div className="mt-8">
                 <VoiceWave active={vadActive} level={vadLevel} />
               </div>
             </>
@@ -1015,6 +1105,28 @@ export default function LiveTest() {
           )}
         </div>
       </main>
+
+      {/* Mic-health warning — blocks user attention when the mic has
+          gone silent (common with Bluetooth earpod disconnects mid-test) */}
+      {micWarning && (
+        <div
+          className="fixed top-14 inset-x-0 bg-red-600 text-white z-30 shadow-lg"
+          data-testid="mic-warning-banner"
+        >
+          <div className="max-w-[1400px] mx-auto px-6 py-2.5 flex items-center gap-3">
+            <AlertTriangle size={18} className="shrink-0" />
+            <div className="text-sm font-bold leading-snug flex-1">{micWarning}</div>
+            <Button
+              size="sm" variant="ghost"
+              onClick={() => setMicWarning(null)}
+              className="text-white hover:bg-white/20 rounded-sm text-xs"
+              data-testid="mic-warning-dismiss"
+            >
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Flags footer */}
       {flags.length > 0 && (
