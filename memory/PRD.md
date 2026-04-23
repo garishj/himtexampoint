@@ -84,6 +84,18 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **P3**: Wrap `/heartbeat` body in Pydantic `HeartbeatIn` model (currently accepts raw dict for backwards-compat — `network` field already validated)
 - **P3**: Move CORS middleware registration before `include_router` (style)
 
+## Recently resolved (Feb 2026 iteration 18 — Student Guide v2 rewrite)
+- ✅ **Student Guide (`/app/backend/student_instructions.py`) rewritten** for the current flow:
+  - Added mandatory **"Audio & Headset Rules"** section (#2): wired headsets / earphones only; AirPods, Bluetooth earbuds, wireless collar mics explicitly prohibited. Includes "if you only have wireless, remove them and use the built-in mic" guidance.
+  - Removed all cheat-roadmap technical terms the old doc leaked: audio fingerprint, IP watermark, OBS/ManyCam, virtual camera software, Alt-Tab/Tab-switch references, severity 1/2/3 numbers, "getDisplayMedia", Web Speech API, gaze tracking mechanics.
+  - Removed the obsolete "Webcam (4 angles) fallback" section — phone QR is now the single path.
+  - Removed ID-name OCR match % (we capture only, no verify).
+  - Renamed "Pre-flight" → "Pre-test" throughout.
+  - Added macOS screen-recording help for the grey-Share button case.
+  - Added sections for new on-screen indicators: connection-quality pill, chunk-upload queue badge, mic-silence warning banner.
+  - Removed the explicit "violations table" and replaced with neutral "Rules of the Examination" (tells candidates what TO do without revealing detection internals).
+- Refactor regression: 13/13 pass; `/api/admin/docs/student-instructions` still gated by admin JWT + serves HTML with `Content-Disposition: attachment`.
+
 ## Recently resolved (Feb 2026 iteration 17 — 7-issue candidate-experience sprint)
 - ✅ **#2 Question-count hard cap** (`/app/backend/routers/student_routes.py` + `core.py`): Admin-set `question_count` now ALWAYS caps the resolved list, regardless of `question_selections` / `specific_question_ids`. Previously the cap was skipped whenever bank-selections existed → admin set 10, overlapping banks delivered 17 to the candidate. Verified: bank-sel count=4 + question_count=3 ⇒ exactly 3 questions.
 - ✅ **#4 Mic silence / earpod resilience** (`/app/frontend/src/lib/micHealth.js` + LiveTest wiring): new `startMicHealthMonitor()` watches the session mic via AudioContext, listens for `track.onended` + `navigator.mediaDevices.devicechange`, and surfaces a persistent red banner when the mic goes silent for 6+ seconds. Catches the "I connected my earpods mid-test and nothing was recording" scenario.
