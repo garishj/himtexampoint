@@ -1,20 +1,27 @@
 // Session media — module-level singleton that keeps the webcam + mic stream
-// AND an in-progress ChunkedRecorder alive across route changes, so the
-// candidate grants camera/mic permission exactly ONCE (on the Environment
-// Check page) and the recording runs continuously until they submit the test.
+// AND the MediaRecorder alive across route changes, so the candidate grants
+// camera/mic permission exactly ONCE (on Environment Check) and the
+// recording runs continuously until they submit the test.
 //
-// Why module-level and not React Context? A MediaStream contains native
-// resources (camera + mic tracks) that we do not want to tear down and
-// re-acquire on every route transition. React re-renders and remounts would
-// stop and restart the recorder. A plain module variable is the simplest,
-// safest bridge between `EnvironmentCheck` and `LiveTest`.
+// MONOLITHIC RECORDING (Apr 2026):
+// We deliberately do NOT use MediaRecorder timeslicing anymore. The chunked
+// approach (timeslice=5000, /recording-chunk + /recording-finalize) was
+// silently truncating candidate recordings to 14-30s during Object Storage
+// outages because chunk uploads queued up and timed out. Worse, byte-
+// concatenating MediaRecorder timeslice outputs isn't reliably playable in
+// every browser.
+//
+// The new flow is: one MediaRecorder running from Environment Check until
+// submit, holding the full session in memory (~60 MB for 30 min at 250 kbps
+// / 640×360). On submit the blob is uploaded once via /recording (monolithic).
+// That's it. Simple, reliable, plays in every browser.
 
-import { ChunkedRecorder, pickMime, stopAllTracks, makeChunkUploader } from "./media";
+import { pickMime, stopAllTracks } from "./media";
 
 let _camStream = null;
-let _webcamRecorder = null;
-let _recorderStarted = false;
-let _webcamChunkUploader = null;
+let _webcamRecorder = null;   // MediaRecorder instance (NOT ChunkedRecorder)
+let _chunks = [];             // accumulated Blobs captured via ondataavailable
+let _started = false;
 
 export function setSessionCamStream(stream) {
   _camStream = stream;
@@ -24,37 +31,36 @@ export function getSessionCamStream() {
   return _camStream;
 }
 
-export function getSessionWebcamChunkUploader() {
-  return _webcamChunkUploader;
-}
-
 /**
- * Starts a webcam (video + audio) recorder on the already-granted session
- * stream AND a serial chunk-uploader that POSTs each MediaRecorder timeslice
- * to `/api/student/attempt/{attemptId}/recording-chunk` as it arrives.
- *
- * If `api` / `attemptId` are provided, every chunk is uploaded immediately —
- * so a browser crash or network drop loses at most the last in-flight chunk
- * instead of the entire session. Idempotent.
+ * Start a session-long MediaRecorder with NO timeslicing. `ondataavailable`
+ * only fires on stop(), so `_chunks` ends up containing a single Blob with
+ * the entire session. Idempotent.
  */
-export function startSessionWebcamRecording({ api, attemptId } = {}) {
-  if (_recorderStarted && _webcamRecorder) return _webcamRecorder;
+export function startSessionWebcamRecording() {
+  if (_started && _webcamRecorder) return _webcamRecorder;
   if (!_camStream) return null;
 
-  if (api && attemptId && !_webcamChunkUploader) {
-    _webcamChunkUploader = makeChunkUploader({ api, attemptId, kind: "webcam" });
+  _chunks = [];
+  const mime = pickMime(true);
+  const opts = {};
+  if (mime) opts.mimeType = mime;
+  // 250 kbps × 30 min = ~56 MB — comfortably fits in memory and uploads
+  // in under a minute even on poor Wi-Fi. `videoBitsPerSecond` is ignored
+  // by some implementations but honored on Chromium / Edge which cover
+  // 100% of our supported browsers (Safari/Firefox are blocked upstream).
+  opts.videoBitsPerSecond = 250_000;
+
+  try {
+    _webcamRecorder = new MediaRecorder(_camStream, Object.keys(opts).length ? opts : undefined);
+  } catch (_e) {
+    // Fallback to browser defaults if the requested mime/bitrate isn't supported.
+    _webcamRecorder = new MediaRecorder(_camStream);
   }
-  const onChunk = _webcamChunkUploader ? (blob) => _webcamChunkUploader.push(blob) : undefined;
-  _webcamRecorder = new ChunkedRecorder(_camStream, pickMime(true), {
-    onChunk,
-    // ~250 kbps keeps a full 30-min session under 60 MB total and makes
-    // each 5-second timeslice chunk ~150 KB — small enough to upload in
-    // under a second on weak Wi-Fi even during an Object Storage outage
-    // where writes are going to local disk fallback.
-    videoBitsPerSecond: 250_000,
-  });
-  _webcamRecorder.start();
-  _recorderStarted = true;
+  _webcamRecorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) _chunks.push(ev.data);
+  };
+  _webcamRecorder.start();   // NO timeslice → one big blob on stop()
+  _started = true;
   return _webcamRecorder;
 }
 
@@ -63,27 +69,41 @@ export function getSessionWebcamRecorder() {
 }
 
 export function hasSessionWebcamRecording() {
-  return !!_recorderStarted;
+  return !!_started;
 }
 
 /**
- * Stops the recorder and returns the final blob. Also releases the camera.
- * Call this once the student has fully submitted the test.
+ * Stop the recorder and return the final blob (the entire session).
+ * Caller uploads it via POST /student/attempt/{id}/recording (monolithic).
  */
 export async function stopSessionWebcamRecording() {
-  let blob = null;
-  if (_webcamRecorder) {
-    try { blob = await _webcamRecorder.stop(); } catch (e) { /* noop */ }
-  }
-  _webcamRecorder = null;
-  _recorderStarted = false;
-  return blob;
+  return new Promise((resolve) => {
+    if (!_webcamRecorder) return resolve(null);
+    const rec = _webcamRecorder;
+    _webcamRecorder = null;
+    _started = false;
+    rec.onstop = () => {
+      const blob = new Blob(_chunks, { type: rec.mimeType || "video/webm" });
+      _chunks = [];
+      resolve(blob);
+    };
+    try {
+      if (rec.state !== "inactive") rec.stop();
+      else resolve(new Blob(_chunks, { type: rec.mimeType || "video/webm" }));
+    } catch (_e) {
+      resolve(new Blob(_chunks, { type: rec.mimeType || "video/webm" }));
+    }
+  });
 }
 
 export function releaseSessionMedia() {
   stopAllTracks(_camStream);
   _camStream = null;
   _webcamRecorder = null;
-  _recorderStarted = false;
-  _webcamChunkUploader = null;
+  _chunks = [];
+  _started = false;
 }
+
+// Legacy exports kept as no-ops so older imports don't error.
+// Remove once no caller references them.
+export function getSessionWebcamChunkUploader() { return null; }

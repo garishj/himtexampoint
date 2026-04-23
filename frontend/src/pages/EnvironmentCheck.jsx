@@ -128,7 +128,7 @@ export default function EnvironmentCheck() {
       // network drop loses at most a few seconds, not the entire session.
       if ((test?.proctoring_config || {}).webcam_recording !== false) {
         try {
-          startSessionWebcamRecording({ api, attemptId: attempt.id });
+          startSessionWebcamRecording();
         } catch (e) { /* noop */ }
       }
       // The useEffect above binds the stream to BOTH preview video elements

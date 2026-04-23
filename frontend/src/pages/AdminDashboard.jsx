@@ -1759,10 +1759,10 @@ function RanksheetPanel({ testId, ranksheet: fallback, activeTest, onReload }) {
           <div>
             <Overline>DNS Eligibility Rank Sheet {batch !== "all" && <span className="text-[#2563EB]">· {batch}</span>}</Overline>
             <div className="font-display font-black text-[#0A2540] text-2xl tracking-tight mt-1">
-              Formula: Final = AI × 0.4 + Human × 0.6 · Integrity penalty = min(20%, severity × 1.5)
+              Formula: Final = AI × 0.4 + Human × 0.6
             </div>
             <div className="text-xs font-mono text-slate-500 mt-1">
-              Severity: low=1 · medium=2 · high=3 · Rank is sorted by integrity-adjusted score · Disqualified candidates are forced to the bottom.
+              Rank is sorted by final score · Disqualified candidates are forced to the bottom.
             </div>
           </div>
           {loading && <span className="text-xs font-mono text-slate-400">Loading…</span>}
@@ -1776,9 +1776,6 @@ function RanksheetPanel({ testId, ranksheet: fallback, activeTest, onReload }) {
               <TableHead className="font-mono">Human</TableHead>
               <TableHead className="font-mono">Final</TableHead>
               <TableHead className="font-mono">Max</TableHead>
-              <TableHead className="font-mono">Severity</TableHead>
-              <TableHead className="font-mono">Penalty</TableHead>
-              <TableHead className="font-mono">Adjusted</TableHead>
               <TableHead>Status</TableHead>
               <TableHead className="text-right">Action</TableHead>
             </TableRow>
@@ -1808,22 +1805,10 @@ function RanksheetPanel({ testId, ranksheet: fallback, activeTest, onReload }) {
                 </TableCell>
                 <TableCell className="font-mono">{r.ai_score ?? "—"}</TableCell>
                 <TableCell className="font-mono">{r.human_score ?? "—"}</TableCell>
-                <TableCell className="font-mono">{r.final_score ?? "—"}</TableCell>
-                <TableCell className="font-mono text-slate-500">{r.max_possible}</TableCell>
-                <TableCell className="font-mono">
-                  <span className={(r.proctoring_severity_score || 0) > 6 ? "text-red-600 font-bold" : (r.proctoring_severity_score || 0) > 0 ? "text-amber-600" : "text-slate-400"}>
-                    {r.proctoring_severity_score || 0}
-                  </span>
-                  {r.proctoring_high_count > 0 && (
-                    <span className="ml-1 text-[10px] text-red-600 font-bold">·{r.proctoring_high_count}H</span>
-                  )}
-                </TableCell>
-                <TableCell className="font-mono text-slate-500">
-                  {r.integrity_penalty_pct ? `-${r.integrity_penalty_pct}%` : "—"}
-                </TableCell>
                 <TableCell className={`font-mono font-black ${r.disqualified ? "text-red-700" : "text-[#2563EB]"}`}>
-                  {r.disqualified ? "—" : (r.integrity_adjusted_score ?? "—")}
+                  {r.disqualified ? "—" : (r.final_score ?? "—")}
                 </TableCell>
+                <TableCell className="font-mono text-slate-500">{r.max_possible}</TableCell>
                 <TableCell>
                   {r.disqualified
                     ? <Badge className="rounded-sm bg-red-600 text-white">DISQUALIFIED</Badge>

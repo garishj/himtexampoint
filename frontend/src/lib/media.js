@@ -103,10 +103,14 @@ export class ChunkedRecorder {
         }
       }
     };
-    // 5-second timeslice → each MediaRecorder chunk is independently
-    // uploadable, so a dropped connection loses at most ~5s of recording
-    // instead of the entire session.
-    this.recorder.start(this.timesliceMs);
+    // timeslice=0 → monolithic recording: ondataavailable only fires on
+    // stop() so the accumulated blob is a single playable webm file.
+    // timeslice>0 → emit a blob every N ms (legacy chunked flow).
+    if (this.timesliceMs && this.timesliceMs > 0) {
+      this.recorder.start(this.timesliceMs);
+    } else {
+      this.recorder.start();
+    }
   }
   async stop() {
     return new Promise((resolve) => {

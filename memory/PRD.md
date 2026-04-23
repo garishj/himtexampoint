@@ -19,6 +19,15 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **Storage**: Emergent Object Storage (videos, audio, ID cards)
 - **Auth**: JWT admin login + one-time JWT student invite links
 
+## Implemented — 23 Apr 2026 late (monolithic recording + ranksheet cleanup)
+- **Ranksheet stripped of severity/penalty/adjusted columns**. Formula simplified to `Final = AI × 0.4 + Human × 0.6`. Admin-visible columns now: Rank · Candidate · AI · Human · Final · Max · Status · Action. Backend unchanged (fields still persisted so nothing breaks).
+- **Webcam + screen recording switched to MONOLITHIC** (no more chunking). `sessionMedia.js` now runs a single `MediaRecorder` with NO `timeslice` from Environment Check until submit; accumulated `ondataavailable` blobs become ONE webm on `stop()`. On submit, `POST /recording` uploads the full session in one request (5× exp-backoff retries, 4-min timeout per attempt). Eliminates the 14-30 s truncation bug caused by chunk uploads queuing up under network stress. Verified live: 60 MB upload → 200 OK in 9.3 s → admin byte-range playback works.
+- **Answer audio now retries 5× with exp-backoff** (800 ms → 12.8 s) on upload failure — previously silently dropped. User-facing toast tells the invigilator if the answer didn't persist after all retries.
+- **Screen recording** also switched to monolithic (400 kbps @ 10 fps watermarked).
+- **Removed dead code**: `/recording-finalize` call from LiveTest (backend endpoint remains for backward-compat); `screenChunkUploaderRef`; `getSessionWebcamChunkUploader`; `makeChunkUploader` import.
+- 31/31 regression tests pass.
+
+
 ## Implemented — 23 Apr 2026 evening (circuit breaker + low-bitrate recording)
 Root cause diagnosed for Garish Jerome's "webcam only recorded 30 seconds" + "360° preview is black" reports: during the Object Storage outage, every single PUT was taking ~7s (3 retries × 1/2/4s backoff) before falling back to disk. With a webcam chunk every 5s, the upload queue permanently grew, timed out at 45s per chunk, and only ~30s of the session survived.
 

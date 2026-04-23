@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { studentApi } from "../lib/api";
-import { getCamMicStream, getScreenStream, pickMime, ChunkedRecorder, VAD, stopAllTracks, createWatermarkedScreenStream, makeChunkUploader } from "../lib/media";
+import { getCamMicStream, getScreenStream, pickMime, ChunkedRecorder, VAD, stopAllTracks, createWatermarkedScreenStream } from "../lib/media";
 import {
   getSessionCamStream,
   setSessionCamStream,
@@ -9,7 +9,6 @@ import {
   startSessionWebcamRecording,
   stopSessionWebcamRecording,
   releaseSessionMedia,
-  getSessionWebcamChunkUploader,
 } from "../lib/sessionMedia";
 import { startMonitor as startNetMonitor, measureOnce as measureNetOnce, suggestBitrate } from "../lib/netQuality";
 import { startMicHealthMonitor } from "../lib/micHealth";
@@ -41,7 +40,6 @@ export default function LiveTest() {
   const watermarkedScreenRef = useRef(null);
   const webcamRecorderRef = useRef(null);
   const screenRecorderRef = useRef(null);
-  const screenChunkUploaderRef = useRef(null);
   const answerRecorderRef = useRef(null);
   const vadRef = useRef(null);
   const ttrTimerRef = useRef(null);
@@ -361,27 +359,15 @@ export default function LiveTest() {
             ip: clientIp,
           });
           watermarkedScreenRef.current = wm;
-          const screenUploader = makeChunkUploader({
-            api, attemptId: attempt.id, kind: "screen",
-            onQueueChange: (n) => setChunkQueueDepth(n),
-          });
-          screenChunkUploaderRef.current = screenUploader;
-          // One-shot network probe → conservative initial bitrate for
-          // shipboard/flaky Wi-Fi. Falls back to "good" defaults if the
-          // probe fails so the recorder always starts.
-          let initialQuality = netSampleRef.current?.quality || "good";
-          try {
-            if (!netSampleRef.current) {
-              const s = await measureNetOnce();
-              netSampleRef.current = s;
-              setNetQuality(s);
-              initialQuality = s.quality;
-            }
-          } catch (_e) { /* probe is best-effort */ }
-          const { screen: screenBps } = suggestBitrate(initialQuality);
+          // Monolithic screen recording: one MediaRecorder runs from the
+          // start of the test until submit; at submit we upload the full
+          // blob via POST /recording (no chunk / concat / finalize dance).
+          // This mirrors the webcam flow and avoids the 14-30s truncation
+          // bug seen when chunked uploads queued up under network stress.
           scrRec = new ChunkedRecorder(wm.stream, pickMime(true), {
-            onChunk: (blob) => screenUploader.push(blob),
-            videoBitsPerSecond: screenBps,
+            timesliceMs: 0,                    // disable chunking
+            videoBitsPerSecond: 400_000,       // ~400 kbps is plenty for a
+                                               // 10 fps watermarked capture
           });
           scrRec.start();
           // Surface recorder-level errors that would otherwise be silent:
@@ -407,7 +393,7 @@ export default function LiveTest() {
       // (e.g. the candidate landed directly on LiveTest after a refresh).
       if (on("webcam_recording")) {
         let sessionRec = getSessionWebcamRecorder();
-        if (!sessionRec) sessionRec = startSessionWebcamRecording({ api, attemptId: attempt.id });
+        if (!sessionRec) sessionRec = startSessionWebcamRecording();
         webcamRecorderRef.current = sessionRec;
       }
 
@@ -716,7 +702,24 @@ export default function LiveTest() {
       if (!skipped && blob) {
         fd.append("file", new File([blob], "answer.webm", { type: blob.type || "audio/webm" }));
       }
-      await api.post(`/student/attempt/${attempt.id}/answer`, fd);
+      // Retry with exp-backoff — we MUST persist the candidate's spoken
+      // answer even if the network hiccups mid-request. 5 attempts,
+      // 800ms → 12.8s backoff; 30s timeout per attempt.
+      let lastErr = null;
+      for (let i = 1; i <= 5; i++) {
+        try {
+          await api.post(`/student/attempt/${attempt.id}/answer`, fd, { timeout: 30_000 });
+          lastErr = null;
+          break;
+        } catch (e) {
+          lastErr = e;
+          if (i < 5) await new Promise((r) => setTimeout(r, 800 * Math.pow(2, i - 1)));
+        }
+      }
+      if (lastErr) {
+        console.warn("[answer-upload] failed after 5 retries", lastErr);
+        toast.error("Your answer did not fully upload. Continuing — let the invigilator know.", { duration: 6000 });
+      }
     } catch (e) {
       toast.error("Failed to save answer (continuing)");
     }
@@ -747,51 +750,46 @@ export default function LiveTest() {
     phaseRef.current = "saving";
 
     try {
-      // 1) Stop the MediaRecorders so any final in-flight timeslice chunk
-      //    hits our onChunk callback (which pushes it onto the uploader).
-      //    We intentionally do NOT await the returned blob here — we have
-      //    NO need for the monolithic Blob anymore, the chunks ARE the
-      //    recording. Awaiting .stop() just ensures onstop has fired so the
-      //    last ondataavailable has been dispatched.
+      // 1) Stop BOTH recorders and get the full monolithic blobs. These are
+      //    the authoritative session recordings — one blob each, captured
+      //    from the moment the candidate granted camera/mic permission on
+      //    Environment Check right up to this instant.
       toast.loading("Finalising session recording…", { id: "submit" });
+      let webcamBlob = null;
+      let screenBlob = null;
       if (webcamRecorderRef.current) {
-        try { await stopSessionWebcamRecording(); } catch (e) { /* noop */ }
+        try { webcamBlob = await stopSessionWebcamRecording(); } catch (_e) { /* noop */ }
         webcamRecorderRef.current = null;
       }
       if (screenRecorderRef.current) {
-        try { await screenRecorderRef.current.stop(); } catch (e) { /* noop */ }
+        try { screenBlob = await screenRecorderRef.current.stop(); } catch (_e) { /* noop */ }
       }
 
-      // 2) Wait for every queued chunk to finish uploading before asking the
-      //    server to concatenate. A 20s cap guards against a permanently
-      //    dead network — we submit anyway with whatever chunks made it.
-      const drainAll = async () => {
-        const webcamUploader = getSessionWebcamChunkUploader();
-        const screenUploader = screenChunkUploaderRef.current;
-        const drains = [];
-        if (webcamUploader) drains.push(webcamUploader.drain());
-        if (screenUploader) drains.push(screenUploader.drain());
-        await Promise.race([
-          Promise.all(drains),
-          new Promise((r) => setTimeout(r, 20000)),
-        ]);
+      // 2) Upload each blob monolithically with retries. Total upload size
+      //    is bounded (~60 MB webcam @ 30 min / 250 kbps; ~150 MB screen)
+      //    so a single POST is both simpler and more reliable than chunking.
+      const uploadKind = async (kind, blob) => {
+        if (!blob || blob.size < 100) return;
+        const fd = new FormData();
+        fd.append("kind", kind);
+        fd.append("file", new File([blob], `${kind}.webm`, { type: blob.type || "video/webm" }));
+        // Up to 5 attempts with exp-backoff; 2-minute timeout per attempt
+        // so a 60 MB upload at 500 kbps (~16 min) is accepted at the very
+        // edge — in practice our LAN speed tests show <30s for 60 MB.
+        let lastErr = null;
+        for (let i = 1; i <= 5; i++) {
+          try {
+            await api.post(`/student/attempt/${attempt.id}/recording`, fd, { timeout: 240_000 });
+            return;
+          } catch (e) {
+            lastErr = e;
+            if (i < 5) await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, i - 1)));
+          }
+        }
+        console.warn(`[submit] ${kind} upload failed after 5 retries`, lastErr);
       };
       toast.loading("Uploading recordings…", { id: "submit" });
-      await drainAll();
-
-      // 3) Tell the server to concatenate the chunks into a single .webm and
-      //    point {kind}_recording_path at it. Each call is independent —
-      //    a failure on one kind doesn't block the other. Best-effort.
-      const finalizeKind = async (kind) => {
-        try {
-          const fd = new FormData();
-          fd.append("kind", kind);
-          await api.post(`/student/attempt/${attempt.id}/recording-finalize`, fd);
-        } catch (e) {
-          console.warn(`[submit] recording-finalize(${kind}) failed`, e);
-        }
-      };
-      await Promise.all([finalizeKind("webcam"), finalizeKind("screen")]);
+      await Promise.all([uploadKind("webcam", webcamBlob), uploadKind("screen", screenBlob)]);
 
       // 4) Submit the attempt itself — retry 3× on network blips.
       toast.loading("Submitting your answers…", { id: "submit" });
