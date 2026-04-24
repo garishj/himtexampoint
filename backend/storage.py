@@ -267,9 +267,20 @@ async def put_async(db, path: str, data: bytes, content_type: str) -> dict:
         from drive_storage import is_connected as drive_is_connected, put_to_drive
         if await drive_is_connected(db):
             try:
-                return await put_to_drive(db, path, data, content_type)
+                result = await put_to_drive(db, path, data, content_type)
+                logger.info("put_async: %s → Drive (%d bytes)", path, len(data))
+                return result
             except Exception as e:
-                logger.warning("drive put failed for %s — falling back to cloud/disk: %s", path, e)
+                # Loud error — silent fall-through is how the "connected but
+                # empty Drive folder" bug happened in prod on Apr 24.
+                logger.error(
+                    "put_async: Drive write FAILED for %s — falling back to disk. "
+                    "Most likely the service account lost access to the folder. "
+                    "Check the folder share at drive.google.com. Error: %s",
+                    path, e,
+                )
+                _stats["last_err_at"] = datetime.now(timezone.utc).isoformat()
+                _stats["last_err"] = f"drive: {e}"
     except Exception as e:
         logger.debug("drive_storage unavailable (%s) — using legacy flow", e)
     # Legacy path: sync cloud → local disk

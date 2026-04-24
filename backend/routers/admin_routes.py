@@ -987,6 +987,32 @@ async def admin_drive_disconnect(admin=Depends(require_admin)):
     return {"ok": True}
 
 
+@router.post("/admin/drive/test-upload")
+async def admin_drive_test_upload(admin=Depends(require_admin)):
+    """Upload a tiny test file to Drive and report the outcome. Used by the
+    Admin Dashboard "Test Drive" button to immediately surface silent
+    upload failures that would otherwise just quietly fall back to local
+    disk."""
+    from drive_storage import is_connected as drive_is_connected, put_to_drive
+    from datetime import datetime, timezone
+    if not await drive_is_connected(db):
+        raise HTTPException(400, "Drive not connected")
+    payload = f"HIMT Drive test · {datetime.now(timezone.utc).isoformat()}".encode("utf-8")
+    path = f"himt/diagnostic/drive-test-{uuid.uuid4().hex[:8]}.txt"
+    try:
+        result = await put_to_drive(db, path, payload, "text/plain")
+        return {
+            "ok": True,
+            "path": path,
+            "drive_file_id": result.get("drive_file_id"),
+            "size": result.get("size"),
+        }
+    except Exception as e:
+        import logging as _logging
+        _logging.getLogger(__name__).exception("admin drive test-upload failed")
+        raise HTTPException(500, f"Drive upload failed: {e}")
+
+
 @router.post("/admin/drive/service-account")
 async def admin_drive_service_account(
     key_file: UploadFile = File(...),

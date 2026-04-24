@@ -288,21 +288,46 @@ function DrivePill() {
       </>
     );
   }
-  // Connected — show quota pill.
+  // Connected — show quota pill + test-upload button.
   const used = d.usage_bytes ? Math.round(d.usage_bytes / 1e9 * 10) / 10 : 0;
   const total = d.limit_bytes ? Math.round(d.limit_bytes / 1e9) : null;
+  const testUpload = async () => {
+    const id = toast.loading("Uploading test file to Drive…");
+    try {
+      const { data } = await adminApi().post("/admin/drive/test-upload");
+      toast.success(
+        `✅ Test upload OK (${data.size}B, id ${data.drive_file_id?.slice(-8)}). Check your HIMT Exam Recordings folder.`,
+        { id, duration: 15_000 },
+      );
+    } catch (e) {
+      toast.error(
+        "❌ " + (e?.response?.data?.detail || e.message || "unknown error"),
+        { id, duration: 20_000 },
+      );
+    }
+  };
   return (
-    <button
-      onClick={disconnect}
-      data-testid="drive-status-pill"
-      title={`Connected as ${d.email || "?"} (${d.mode || "oauth"}). Folder: ${d.root_folder_id || "(root)"}. Click to disconnect.`}
-      className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100"
-    >
-      <HardDrive size={12} />
-      <span className="uppercase tracking-wider">
-        Drive: {total ? `${used}/${total} GB` : "Connected"}
-      </span>
-    </button>
+    <div className="flex items-center gap-1">
+      <button
+        onClick={testUpload}
+        data-testid="drive-test-btn"
+        title="Try a 1-line test upload — verifies the service account can actually write to your Drive folder."
+        className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100"
+      >
+        <HardDrive size={12} />
+        <span className="uppercase tracking-wider">
+          Drive: {total ? `${used}/${total} GB` : "Connected"}
+        </span>
+      </button>
+      <button
+        onClick={disconnect}
+        title={`Connected as ${d.email || "?"} (${d.mode || "oauth"}). Folder: ${d.root_folder_id || "(root)"}. Click × to disconnect.`}
+        className="text-slate-400 hover:text-red-600 text-[11px] px-1"
+        data-testid="drive-disconnect-btn"
+      >
+        ×
+      </button>
+    </div>
   );
 }
 
