@@ -960,12 +960,22 @@ async def drive_callback(request: Request, code: str, state: str):
         )
     await db.drive_credentials.update_one(
         {"owner": GLOBAL_OWNER},
-        {"$set": {
-            "owner": GLOBAL_OWNER,
-            "connected_by": state,
-            "updated_at": now_iso(),
-            **creds,
-        }},
+        {
+            "$set": {
+                "owner": GLOBAL_OWNER,
+                "mode": "oauth",
+                "connected_by": state,
+                "updated_at": now_iso(),
+                **creds,
+            },
+            # Clear service-account specific fields if the admin is
+            # switching FROM service-account TO OAuth. Otherwise the stale
+            # SA fields would confuse `_service_from_doc`.
+            "$unset": {
+                "service_account_json": "",
+                "client_email": "",
+            },
+        },
         upsert=True,
     )
     return RedirectResponse(
