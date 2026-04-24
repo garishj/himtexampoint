@@ -135,7 +135,9 @@ function DrivePill() {
       u.searchParams.delete("drive");
       window.history.replaceState({}, "", u.toString());
     } else if (u.searchParams.get("drive") === "error") {
-      toast.error("Google Drive connection failed: " + (u.searchParams.get("msg") || "unknown"));
+      const msg = u.searchParams.get("msg") || "unknown";
+      // Long toast — users often need to read the remediation steps.
+      toast.error("Drive connection failed: " + msg, { duration: 30_000 });
       u.searchParams.delete("drive");
       u.searchParams.delete("msg");
       window.history.replaceState({}, "", u.toString());

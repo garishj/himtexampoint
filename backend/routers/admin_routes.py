@@ -910,20 +910,36 @@ async def drive_callback(code: str, state: str):
     """Exchange the auth code for tokens, persist globally, then bounce
     the browser back to the Admin Dashboard with a success flag."""
     from drive_storage import exchange_code, GLOBAL_OWNER
+    import logging as _logging
+    _log = _logging.getLogger(__name__)
     try:
         creds = exchange_code(code)
     except Exception as e:
+        _log.exception("drive callback: token exchange failed")
         return RedirectResponse(
             url=f"{os.environ.get('FRONTEND_URL', '')}/admin?drive=error&msg={str(e)[:120]}",
             status_code=302,
         )
-    # Accept whatever scopes Google actually granted (it adds openid etc.)
-    # — just verify the Drive scope is in there.
-    granted = set(creds.get("scopes") or [])
-    if "https://www.googleapis.com/auth/drive.file" not in granted and \
-       "https://www.googleapis.com/auth/drive" not in granted:
+    granted = list(creds.get("scopes") or [])
+    _log.info("drive callback: granted scopes = %s", granted)
+    granted_set = set(granted)
+    drive_scopes = {
+        "https://www.googleapis.com/auth/drive",
+        "https://www.googleapis.com/auth/drive.file",
+        "https://www.googleapis.com/auth/drive.appdata",
+    }
+    if not (granted_set & drive_scopes):
+        # Nothing drive-related came back — the OAuth consent screen almost
+        # certainly doesn't have drive.file listed under Scopes, OR the
+        # admin un-checked a box on the consent page.
+        msg = (
+            "Google did not grant any Drive scope. Open Google Cloud Console "
+            "→ APIs & Services → OAuth consent screen → Edit App → Scopes → "
+            "Add or Remove Scopes → check '.../auth/drive.file' → Save, then retry. "
+            f"Granted scopes were: {', '.join(granted) or 'none'}"
+        )
         return RedirectResponse(
-            url=f"{os.environ.get('FRONTEND_URL', '')}/admin?drive=error&msg=missing+drive.file+scope",
+            url=f"{os.environ.get('FRONTEND_URL', '')}/admin?drive=error&msg={msg[:400]}",
             status_code=302,
         )
     await db.drive_credentials.update_one(
