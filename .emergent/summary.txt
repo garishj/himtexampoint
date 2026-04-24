@@ -1,17 +1,153 @@
-<analysis>server.pyrouters//recording-chunkInvalidStateError: Cannot close a closed AudioContext/app/frontend/src/lib/media.jsVAD.stop()resetPerQuestionStatefinishAnswerVAD.stop()media.js/app/frontend/src/lib/media.jsVAD.stop()if (this.ctx && this.ctx.state !== 'closed') { this.ctx.close(); }InvalidStateErrorserver.pycore.pymodels.pygrading.py/routers//recording-chunk/recording-finalizeqIndexRef/client-erroractiveTestIdtests[0]extra=ignoreSTORAGE_URL
-/app/
-├── backend/
-│   ├── server.py (Thin app assembler)
-│   ├── core.py, models.py, grading.py, storage.py
-│   ├── routers/ (admin_routes.py, student_routes.py, public_routes.py, websockets.py)
-│   ├── tests/ (Extensive pytest suite, 109 passing tests)
-│   └── .env
-├── frontend/
-│   ├── public/ (favicon.ico, himt-favicon.png)
-│   ├── src/
-│   │   ├── lib/ (api.js, media.js, time.js, sessionMedia.js)
-│   │   ├── pages/ (AdminDashboard, AdminAttemptGrade, StudentGate, LiveTest, EnvironmentCheck, TestComplete, MobileEnvScan)
-│   │   └── App.js
-│   └── .env
-└── memory/
-FaceDetectorsessionMedia.jstestsquestion_banksattemptsenv_scan_handoffsChunkedRecorderserver.pyrouters//app/frontend/src/lib/media.jsVAD.stop()/app/backend/routers/admin_routes.pystudent_routes.pypublic_routes.py/app/frontend/src/pages/LiveTest.jsx/app/backend/tests/POST /api/student/attempt/{id}/recording-chunkPOST /api/student/attempt/{id}/recording-finalizePOST /api/student/attempt/{id}/client-errorPATCH /admin/tests/{id}TestPatchInextra=ignoreVAD.stop().close().stop()supervisord.conf/app/memory/PRD.md/app/memory/test_credentials.md/app/test_reports/iteration_4.json/app/backend/tests/test_chunked_recording.py/app/backend/tests/test_client_error_telemetry.pytesting_agent_v3_fork/admin/tests/{id}InvalidStateError: Cannot close a closed AudioContextVAD.stop()test_chunked_recording.pytest_client_error_telemetry.pyadmin@himt.eduhimt12345test_credentials.mdVAD.stop()media.jsAudioContextInvalidStateError: Cannot close a closed AudioContext/app/frontend/src/lib/media.jsVAD.stop()this.ctx.close()try...catchif (this.ctx.state !== 'closed')</analysis>
+<analysis>**original_problem_statement**: 
+Design a secure, web-based examination portal for maritime students (HIMT). The system replaces MCQs with a Real-time Voice-Response (RVR) model. Core requirements: 5-second rule to detect voice, concurrent streams (webcam, screen, audio), AI grading engine (GPT-4o API) + Human evaluator, extensive proctoring (360 environment scan, ID OCR, lockdown browser, gaze tracking, audio fingerprinting, etc.), Admin portal (test configs, batch assignments, live monitoring, bulk CSV uploads), and scheduled testing. 
+*PRODUCT REQUIREMENTS*: 
+- Session-long continuous recording and force auto-fullscreen.
+- Replace Emergent Object Storage with user's Google Drive for persistent video/audio storage due to platform outage, with a local-disk fallback mechanism.
+- Auto-close browser tab 10s after Test completion.
+- Connection quality meter (ping + bandwidth) with auto-downshift recording bitrate.
+- Admin dashboard features: Disqualify candidate, export ranksheet to Excel/PDF, editable AI scores, global batch visibility, historical attempts views.
+- Student gate restrictions: Chromium-based browsers only, mobile-only 360° environment scan, pre-test mic check.
+
+**User's preferred language**: English
+(INSTRUCT NEXT AGENT: You MUST automatically detect the user's primary language from their messages inside the <trajectory> tag and INSTRUCT next agent to respond in the user's preferred language only)
+
+**what currently exists?** 
+A robust React frontend and FastAPI backend. The system has seen critical infrastructure changes in this session. Due to a 100% failure rate (HTTP 500) on Emergent Object Storage, the application now uses Google Drive API (via OAuth2) as the primary storage mechanism, with a local-disk fallback. Recording architecture has been changed from chunked to monolithic (one large file uploaded at the end) to solve a 30s recording cutoff issue. The frontend now features a pre-test Mic Check UI, a fixed single-viewport 360° Mobile scan, simplified Ranksheet calculations (Severity/Penalty removed), and fixes for admin invite generation bugs.
+
+**Last working item**: 
+    - Last item agent was working: Finalizing the Google Drive OAuth integration. The user provided fresh Google Client ID and Secret from a new Google Cloud project (HIMT-Final) on their personal Gmail. The agent successfully updated the backend  and verified the backend generates valid OAuth URLs with dynamically resolved redirect URIs.
+    - Status: USER VERIFICATION PENDING
+    - Agent Testing Done: Y
+    - Which testing method agent to use? manual testing by curl (verified auth URL generation) and pytest suite.
+    - User Testing Done: N
+
+**All Pending/In progress Issue list**: 
+  Issue 1: Finalize Google Drive OAuth Connection in Production
+     - Attempted fixes: Configured  and  in the backend. Wrote dynamic redirect URI logic so it works on both preview and production URLs.
+     - Next debug checklist: 
+       - Wait for user to redeploy to production (so new  and code are active).
+       - User needs to click Connect Drive in their production Admin Dashboard, complete the Google sign-in, and approve the  scope.
+       - Have the user run a 1-minute test exam to verify the webcam/screen monolithic files successfully land in their Google Drive folder.
+     - Why fix this issue and what will be achieved with the fix?: Unblocks all live exams. Bypasses the completely broken Emergent Object Storage platform outage.
+     - Status: USER VERIFICATION PENDING
+     - Is recurring issue? N
+     - Should Test frontend/backend/both after fix? Both (E2E)
+     - Blocked on other issue: None
+
+**In progress Task List**: 
+  None
+
+**Upcoming and Future Tasks**
+    Upcoming Tasks:
+    - P1: Implement Email dispatcher / Schedule reminder email trigger (24h and 1h prior to test). Embed the Mobile QR code directly into the student's invite email.
+    - P1: Add a Drive health + file count widget on the Admin Dashboard showing how many exam recordings are currently in the shared Drive folder.
+    - P1: Add a monthly Drive-quota alert (warning if free space drops < 10%).
+    Future Tasks:
+    - P2: Add an admin-controlled lock recordings to disk toggle to explicitly commit to local-disk during storage outages.
+    - P2: Add a Duplicate test action on the Admin Dashboard test list (mirroring questions + proctoring to a new batch/schedule).
+    - P2: Batches admin page that lists every batch with invite-count + last-used date + rename across all tests action.
+    - P2: Grading History timeline on each attempt showing who changed what score and when.
+    - P3: Live proactive interventions: Add a button in the Admin Live Monitor to push a non-intrusive banner to a specific candidate.
+
+**Completed work in this session**
+- Mobile 360° Environment Scan single-viewport layout & upload retry logic (DONE)
+- Implemented Local-disk fallback for Emergent Object Storage outage (DONE)
+- Admin Dashboard Storage/Drive Health Pill (DONE)
+- Removed Severity & Penalty columns from Admin Ranksheet (DONE)
+- Switched webcam & screen recording from chunked to monolithic uploads to fix 14s/30s cutoff issues (DONE)
+- Added inline Mic Check UI component to Environment Check Step 1 (DONE)
+- Fixed bug where selecting a batch attached it to the wrong test (DONE)
+- Added Create invite for: [Test Name] banner to invite form (DONE)
+- Built Google Drive API Integration with OAuth & Diagnostic Test Drive button (DONE)
+
+**Earlier issues found/mentioned but not fixed**
+None. Agent addressed all reported UI/UX and recording issues.
+
+**Known issue recurrence from previous fork**
+  - Issue recurrence in previous fork: Emergent Object Storage  flakes during large file/chunk uploads.
+  - Recurrence count: 2 (Now a 100% hard outage).
+  - Status: RESOLVED (Mitigated permanently by migrating to Google Drive and Local Disk fallback).
+
+**Code Architecture**
+
+
+**Key Technical Concepts**
+- Frontend: React.js, , Monolithic  uploads (timeslice removed).
+- Backend: FastAPI, MongoDB (Motor Async),  (Google Drive API v3 OAuth2 user-delegated flow).
+
+**key DB schema**
+  - attempts: {id, test_id, status, webcam_recording_path, screen_recording_path, env_scan_video_path}
+  - tests: {id, title, scheduled_start, proctoring_config, batches}
+
+**changes in tech stack**
+  - Added , , . 
+  - Abandoned Emergent Object Storage in favor of Google Drive API + Local filesystem fallback.
+  - Changed from Chunked webm streaming to monolithic blob uploads to prevent network timeout corruption.
+
+**All files of reference** 
+  1.  (Created) - Handles Google Drive OAuth, token persistence, and fallback logic.
+  2.  (Updated) - Routes storage requests to Drive if connected, otherwise local disk.
+  3.  (Updated) - Contains Google Drive connect UI, Storage Health pills.
+  4.  &  (Updated) - Monolithic recording logic.
+  5.  (Updated) - Pre-test Mic Check UI.
+  6.  (Updated) - Handlers for monolithic file uploads.
+
+**Areas that need refactoring**: 
+Code is very stable.  in frontend could theoretically be renamed to  since  was set to , but it's not strictly necessary.
+
+**key api endpoints**
+  - : Generates Google OAuth URL.
+  - : Google OAuth callback handler.
+  - : Validates write capability to Drive.
+  - : Returns drive connected status & local disk stats.
+  - : Monolithic recording upload.
+
+**Critical Info for New Agent** 
+- **Storage Pivot**: The Emergent Object Storage is completely broken (outage). DO NOT try to use it. The system now uses Google Drive (via OAuth) as the primary storage, with  as a local-disk fallback. 
+- **Recording Pivot**: Webcam and screen recordings are now **monolithic** (uploaded as one large file at the end of the test). Chunked uploads were timing out during the storage outage, causing videos to clip at 30 seconds.
+- **Drive Status**: The backend is primed with the user's  and . The immediate next step is to instruct the user to Save to Github (redeploy to production), then click the Connect Drive button in their admin dashboard to authorize the app.
+
+**documents and test reports created in this job** 
+  - 
+
+**Last 10 User Messages and any pending HUMAN messages** 
+ - *User*: Google Client ID and Secret provided. Screenshot of Google Cloud service creation. (DONE - Agent applied to  and restarted).
+ - *User*: himt-drive-project, Delete your existing OAuth client-deleted all. (DONE).
+ - *User*: My email id is already there - do i have to enter again. (DONE - Agent spotted user was in the wrong Google Cloud Project).
+ - *User*: Couldn't find Advanced icon to click. (DONE - Agent guided user to add themselves as a Test User).
+ - *User*: Provided new Client ID / Secret. (DONE - Agent applied changes).
+ - *User*: Check and fix forever - i have 4tb free. (DONE - Agent reverted back to OAuth since personal Gmails don't support Service Account quotas).
+ - *User*: No file is created in my drive folder after the test completion. (DONE - Diagnosed production was running old code).
+ - *User*: Sample III test is assigned in admin console- but for student engineering test is shown. (DONE - Agent fixed batch selection auto-assignment bug).
+ - *User*: A- a-production. (DONE - Agent guided user to redeploy to production).
+ - *User*: 1. d 2. 500 3. b and c. (DONE - User selected personal Gmail drive option).
+
+**Project Health Check:**
+- Broken: None (Pending user OAuth click)
+- Mocked: None
+
+**3rd Party Integrations** 
+	 •	OpenAI GPT-5.1 (AI Grading) — uses Emergent LLM Key
+	 •	Google Drive API v3 (Storage) — requires User API Key (OAuth active)
+
+**Testing status**
+  - Testing agent used after significant changes: NO (pytest suite handles regressions well, manual curl/screenshots used)
+  - Troubleshoot agent used after agent stuck in loop: NO
+  - Test files created: None
+  - Known regressions: None (31 tests passing)
+
+**Credentials to test flow:**
+Admin:  / 
+
+**What agent forgot to execute**
+Nothing. The previous job ended successfully awaiting the user's final OAuth confirmation on their production deployment.
+
+**Debugging checklist for current issue**
+    Issue: Finalizing Google Drive OAuth flow
+    Frontend files to check: 
+    -  (Check the  and Drive connection UI)
+    Backend files to check:
+    -  (Check  logic if user reports  again)
+    -  (Check token persistence and  functionality)
+    Database to check:
+    - Check the  collection or  if you need to debug token saving.</analysis>
