@@ -21,7 +21,7 @@ import {
   LogOut, Plus, ClipboardList, UsersRound, Trophy,
   Copy, Trash2, Pencil, Mail, Link as LinkIcon, Bot, Upload, Download,
   CheckCircle2, Activity, ListChecks, Library, X, Wifi, WifiOff, Ban, FileSpreadsheet, FileText,
-  Cloud, CloudOff,
+  Cloud, CloudOff, HardDrive,
 } from "lucide-react";
 
 const emptyTest = {
@@ -111,6 +111,89 @@ function StorageHealthPill() {
         </span>
       )}
     </div>
+  );
+}
+
+// Google Drive connection pill — shows whether an admin has connected their
+// Workspace Drive as the durable storage backend. Clicking launches the
+// OAuth flow (when disconnected) or shows quota (when connected).
+function DrivePill() {
+  const [d, setD] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const fetchStatus = async () => {
+    try {
+      const { data } = await adminApi().get("/admin/drive/status");
+      setD(data);
+    } catch (_e) { /* silent */ }
+  };
+  useEffect(() => {
+    fetchStatus();
+    // Auto-refresh on page-load query flag (after OAuth callback redirect).
+    const u = new URL(window.location.href);
+    if (u.searchParams.get("drive") === "connected") {
+      toast.success("Google Drive connected. Uploads will now land there.");
+      u.searchParams.delete("drive");
+      window.history.replaceState({}, "", u.toString());
+    } else if (u.searchParams.get("drive") === "error") {
+      toast.error("Google Drive connection failed: " + (u.searchParams.get("msg") || "unknown"));
+      u.searchParams.delete("drive");
+      u.searchParams.delete("msg");
+      window.history.replaceState({}, "", u.toString());
+    }
+    const id = setInterval(fetchStatus, 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  const connect = async () => {
+    setLoading(true);
+    try {
+      const { data } = await adminApi().get("/admin/drive/connect");
+      window.location.href = data.authorization_url;
+    } catch (_e) {
+      toast.error("Could not start Drive OAuth — check backend logs");
+      setLoading(false);
+    }
+  };
+  const disconnect = async () => {
+    if (!window.confirm("Disconnect Google Drive? New uploads will go back to Emergent storage / local disk.")) return;
+    try {
+      await adminApi().post("/admin/drive/disconnect");
+      toast.success("Google Drive disconnected.");
+      fetchStatus();
+    } catch (_e) {
+      toast.error("Disconnect failed");
+    }
+  };
+  if (!d) return null;
+  if (!d.connected) {
+    return (
+      <button
+        onClick={connect}
+        disabled={loading}
+        data-testid="connect-drive-btn"
+        className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border bg-blue-50 border-blue-300 text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+        title="Connect a Google Workspace Drive as the durable storage backend for exam recordings."
+      >
+        <HardDrive size={12} />
+        <span className="uppercase tracking-wider">{loading ? "Opening Google…" : "Connect Drive"}</span>
+      </button>
+    );
+  }
+  // Connected — show quota pill.
+  const used = d.usage_bytes ? Math.round(d.usage_bytes / 1e9 * 10) / 10 : 0;
+  const total = d.limit_bytes ? Math.round(d.limit_bytes / 1e9) : null;
+  return (
+    <button
+      onClick={disconnect}
+      data-testid="drive-status-pill"
+      title={`Connected as ${d.email || "?"}. Click to disconnect.`}
+      className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100"
+    >
+      <HardDrive size={12} />
+      <span className="uppercase tracking-wider">
+        Drive: {used}{total ? `/${total} GB` : " GB"}
+      </span>
+    </button>
   );
 }
 
@@ -251,6 +334,7 @@ export default function AdminDashboard() {
             <Overline>Evaluator Console</Overline>
           </div>
           <div className="flex items-center gap-4">
+            <DrivePill />
             <StorageHealthPill />
             <div className="text-xs font-mono text-slate-600" data-testid="admin-email-display">{admin.email}</div>
             <Button

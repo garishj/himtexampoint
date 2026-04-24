@@ -1,14 +1,16 @@
 """Admin-only endpoints: login, tests, question banks, invites, attempts, grading, docs."""
 import csv
 import io as _io
+import os
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi.responses import RedirectResponse
 
-from core import db, now_iso, hash_pwd, check_pwd, make_token, require_admin, get_object
-from storage import get_storage_health
+from core import db, now_iso, hash_pwd, check_pwd, make_token, require_admin
+from storage import get_storage_health, get_async
 from models import (
     AdminLoginIn, TestIn, TestPatchIn, QuestionBankIn, QuestionIn, InviteIn, HumanGradeIn,
     DisqualifyIn,
@@ -595,7 +597,7 @@ async def download_recording(attempt_id: str, kind: str, admin=Depends(require_a
     path = path_map.get(kind)
     if not path:
         raise HTTPException(404, f"No {kind} recording available for this attempt")
-    data, ct = get_object(path)
+    data, ct = await get_async(db, path)
     ext_map = {"webcam": "webm", "screen": "webm", "env_scan": "webm", "id_card": "jpg"}
     ext = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ext_map.get(kind, "bin")
     # Safe filename from the candidate name — strip characters that break
@@ -885,6 +887,72 @@ async def admin_storage_health(admin=Depends(require_admin)):
     `status`=healthy when every upload is landing in the cloud; `degraded`
     when uploads have had to fall back to local disk."""
     return get_storage_health()
+
+
+# ---------- Google Drive OAuth + status -------------------------------------
+# Why: Emergent Object Storage has been flaky; Google Drive gives admins a
+# durable, admin-owned storage backend. A single Workspace account connects
+# once from the Admin Dashboard and every exam recording lands there.
+@router.get("/admin/drive/connect")
+async def drive_connect(admin=Depends(require_admin)):
+    """Return the Google consent URL so the frontend can redirect the admin
+    to the Google OAuth flow."""
+    from drive_storage import build_authorization_url
+    try:
+        url = build_authorization_url(state=admin["email"])
+        return {"authorization_url": url}
+    except Exception as e:
+        raise HTTPException(500, f"Drive OAuth setup failed: {e}")
+
+
+@router.get("/admin/drive/callback")
+async def drive_callback(code: str, state: str):
+    """Exchange the auth code for tokens, persist globally, then bounce
+    the browser back to the Admin Dashboard with a success flag."""
+    from drive_storage import exchange_code, GLOBAL_OWNER
+    try:
+        creds = exchange_code(code)
+    except Exception as e:
+        return RedirectResponse(
+            url=f"{os.environ.get('FRONTEND_URL', '')}/admin?drive=error&msg={str(e)[:120]}",
+            status_code=302,
+        )
+    # Accept whatever scopes Google actually granted (it adds openid etc.)
+    # — just verify the Drive scope is in there.
+    granted = set(creds.get("scopes") or [])
+    if "https://www.googleapis.com/auth/drive.file" not in granted and \
+       "https://www.googleapis.com/auth/drive" not in granted:
+        return RedirectResponse(
+            url=f"{os.environ.get('FRONTEND_URL', '')}/admin?drive=error&msg=missing+drive.file+scope",
+            status_code=302,
+        )
+    await db.drive_credentials.update_one(
+        {"owner": GLOBAL_OWNER},
+        {"$set": {
+            "owner": GLOBAL_OWNER,
+            "connected_by": state,  # the admin email that initiated
+            "updated_at": now_iso(),
+            **creds,
+        }},
+        upsert=True,
+    )
+    return RedirectResponse(
+        url=f"{os.environ.get('FRONTEND_URL', '')}/admin?drive=connected",
+        status_code=302,
+    )
+
+
+@router.get("/admin/drive/status")
+async def admin_drive_status(admin=Depends(require_admin)):
+    from drive_storage import drive_status
+    return await drive_status(db)
+
+
+@router.post("/admin/drive/disconnect")
+async def admin_drive_disconnect(admin=Depends(require_admin)):
+    from drive_storage import disconnect
+    await disconnect(db)
+    return {"ok": True}
 
 
 @router.get("/admin/docs/student-instructions")

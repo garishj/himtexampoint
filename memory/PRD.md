@@ -19,6 +19,19 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **Storage**: Emergent Object Storage (videos, audio, ID cards)
 - **Auth**: JWT admin login + one-time JWT student invite links
 
+## Implemented — 24 Apr 2026 afternoon (Google Drive as primary storage)
+The Emergent Object Storage outage dragged on. Shipped a full Google Drive integration so HIMT can ride out the outage (and any future one) on a 500 GB Workspace Drive they already own.
+- **OAuth2 "Login with Google" flow** (scope `drive.file` — safest; only files our app creates). Admin connects once from the Admin Dashboard; credentials persist in `db.drive_credentials` (`owner: "global"`).
+- **`drive_storage.py`** module: `put_to_drive`, `get_from_drive`, `get_range_from_drive` (supports byte-range passthrough for video scrubbing), `drive_status` (live quota), `disconnect`, auto-refresh of expired access tokens.
+- **Async wrappers in `storage.py`**: `put_async` / `get_async` / `get_range_async` → route through Drive when connected, else fall through to existing cloud → local-disk logic. `core.save_upload`, `routers/public_routes.py` `/files/{path}`, `routers/admin_routes.py` download route, and `routers/student_routes.py` recording-finalize all migrated.
+- **Admin endpoints**: `GET /admin/drive/connect`, `GET /admin/drive/callback`, `GET /admin/drive/status`, `POST /admin/drive/disconnect`.
+- **Frontend `DrivePill`** in Admin Dashboard header: shows "Connect Drive" when disconnected, shows live usage/quota (e.g. "Drive: 0.2/15 GB") when connected. Click to disconnect.
+- **ENV additions**: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_DRIVE_REDIRECT_URI`, `FRONTEND_URL`. OAuth consent screen type: Internal (Workspace — no verification needed).
+- **Requirements added**: `google-api-python-client==2.185.0`, `google-auth-httplib2==0.2.0`, `google-auth-oauthlib==1.2.2`.
+- Regression: 31/31 pass. Connect button verified live on 1600×900 admin viewport.
+- **User action remaining**: click "Connect Drive" in the Admin Dashboard, sign in as project@himtcollege.com, approve access. Then all new exam uploads will land in the "HIMT Exam Recordings" folder in that Drive.
+
+
 ## Implemented — 24 Apr 2026 (Mic Check pre-flight)
 - **Pre-exam Mic Check added to Environment Check (Step 01)**. After the candidate enables camera+mic, a new `mic-check-panel` appears with a "Test My Mic" button. Clicking records 4 s from the already-granted session stream, runs a real-time AudioContext VU meter, measures peak RMS, and plays the clip back so the student HEARS their own voice before the exam starts.
   - Threshold: peak RMS ≥ 0.02 → passes (green check, Proceed unlocked).

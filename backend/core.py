@@ -135,12 +135,16 @@ async def resolve_questions_for_test(test: dict) -> list:
 
 
 async def save_upload(file: UploadFile, sub: str, attempt_id: str) -> dict:
-    """Persist an uploaded file to object storage + record metadata in db.files."""
+    """Persist an uploaded file to object storage + record metadata in db.files.
+    Uses the Drive-aware async writer so uploads land in Google Drive when
+    an admin has connected one, else falling through to Object Storage /
+    local-disk fallback."""
+    from storage import put_async
     data = await file.read()
     ext = (file.filename.rsplit(".", 1)[-1] if file.filename and "." in file.filename else "bin").lower()
     fid = str(uuid.uuid4())
     path = f"{APP_NAME}/{sub}/{attempt_id}/{fid}.{ext}"
-    put_object(path, data, file.content_type or "application/octet-stream")
+    await put_async(db, path, data, file.content_type or "application/octet-stream")
     rec = {
         "id": fid,
         "storage_path": path,

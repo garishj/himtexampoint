@@ -447,11 +447,12 @@ async def finalize_recording(
     # rest are appended cluster data. This is the standard pattern Chrome
     # uses for MediaRecorder output.
     import uuid as _uuid
-    from core import APP_NAME as _APP_NAME, put_object as _put, get_object as _get
+    from core import APP_NAME as _APP_NAME
+    from storage import put_async as _put_async, get_async as _get_async
     buf = bytearray()
     for c in chunks:
         try:
-            data, _ct = _get(c["storage_path"])
+            data, _ct = await _get_async(db, c["storage_path"])
             buf.extend(data)
         except Exception as e:
             logger.error(f"Chunk {c.get('idx')} fetch failed for {attempt_id}: {e}")
@@ -462,7 +463,7 @@ async def finalize_recording(
 
     fid = str(_uuid.uuid4())
     final_path = f"{_APP_NAME}/recordings-{kind}/{attempt_id}/{fid}.webm"
-    _put(final_path, bytes(buf), "video/webm")
+    await _put_async(db, final_path, bytes(buf), "video/webm")
 
     # Register in files table so /api/files/{path} auth lookup works.
     await db.files.insert_one({

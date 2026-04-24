@@ -253,6 +253,56 @@ def get_storage_health() -> dict:
     }
 
 
+# ---------------- Drive-aware async wrappers -------------------------------
+# These are the "smart" entry points callers should use from FastAPI handlers.
+# They route writes to Google Drive when an admin has connected one, falling
+# through to the existing sync cloud+disk logic if Drive isn't available.
+# Reads check Drive → local disk → cloud in that order.
+
+async def put_async(db, path: str, data: bytes, content_type: str) -> dict:
+    """Preferred writer for async code paths. Drive first, else legacy
+    Object-Storage / local-disk fallback."""
+    try:
+        # Local import to avoid a circular module load at startup.
+        from drive_storage import is_connected as drive_is_connected, put_to_drive
+        if await drive_is_connected(db):
+            try:
+                return await put_to_drive(db, path, data, content_type)
+            except Exception as e:
+                logger.warning("drive put failed for %s — falling back to cloud/disk: %s", path, e)
+    except Exception as e:
+        logger.debug("drive_storage unavailable (%s) — using legacy flow", e)
+    # Legacy path: sync cloud → local disk
+    return put_object(path, data, content_type)
+
+
+async def get_async(db, path: str) -> Tuple[bytes, str]:
+    """Preferred reader. Check Drive first (because new writes land there),
+    then local disk (outage-era files), then Object Storage."""
+    try:
+        from drive_storage import is_connected as drive_is_connected, get_from_drive
+        if await drive_is_connected(db):
+            result = await get_from_drive(db, path)
+            if result is not None:
+                return result
+    except Exception as e:
+        logger.debug("drive_storage read skipped (%s)", e)
+    return get_object(path)
+
+
+async def get_range_async(db, path: str, range_header: str):
+    """Range-aware reader used by /api/files/{path}. Drive → disk → cloud."""
+    try:
+        from drive_storage import is_connected as drive_is_connected, get_range_from_drive
+        if await drive_is_connected(db):
+            r = await get_range_from_drive(db, path, range_header)
+            if r is not None:
+                return r
+    except Exception as e:
+        logger.debug("drive_storage range read skipped (%s)", e)
+    return get_object_range(path, range_header)
+
+
 def get_object(path: str) -> Tuple[bytes, str]:
     """Fetch bytes. Prefers local-disk fallback (hot data written during an
     outage), falls back to Object Storage."""

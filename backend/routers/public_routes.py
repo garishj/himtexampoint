@@ -10,8 +10,8 @@ from fastapi import APIRouter, File, HTTPException, Header, Query, Response, Upl
 
 import logging
 
-from core import db, now_iso, decode_token, save_upload, get_object
-from storage import get_object_range
+from core import db, now_iso, decode_token, save_upload
+from storage import get_async, get_range_async
 
 _log = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ async def download_file(
         # server-side → no full-file load on every scrub click). Falls
         # back to in-memory slicing if the storage backend returned 200.
         try:
-            data, ct, sc, cr = get_object_range(path, range_header)
+            data, ct, sc, cr = await get_range_async(db, path, range_header)
             media_type = rec.get("content_type") or ct or "application/octet-stream"
             if sc == 206 and cr:
                 return Response(
@@ -97,7 +97,7 @@ async def download_file(
         except Exception:
             pass
 
-    data, ct = get_object(path)
+    data, ct = await get_async(db, path)
     media_type = rec.get("content_type") or ct or "application/octet-stream"
     total = len(data)
     return Response(
