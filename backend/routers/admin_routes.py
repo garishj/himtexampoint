@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import RedirectResponse
 
 from core import db, now_iso, hash_pwd, check_pwd, make_token, require_admin
@@ -889,35 +889,54 @@ async def admin_storage_health(admin=Depends(require_admin)):
     return get_storage_health()
 
 
+def _public_base_url(request) -> str:
+    """Return the public origin (scheme+host) of the incoming request so
+    we can build OAuth redirect URIs that match whichever deployment the
+    admin opened the dashboard on (preview vs. emergent.host production).
+    Trusts `X-Forwarded-Proto`/`X-Forwarded-Host` when set by the Emergent
+    ingress; falls back to the raw URL host."""
+    fwd_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    fwd_proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
+    if fwd_host:
+        return f"{fwd_proto}://{fwd_host}"
+    return str(request.base_url).rstrip("/")
+
+
 # ---------- Google Drive OAuth + status -------------------------------------
 # Why: Emergent Object Storage has been flaky; Google Drive gives admins a
 # durable, admin-owned storage backend. A single Workspace account connects
 # once from the Admin Dashboard and every exam recording lands there.
 @router.get("/admin/drive/connect")
-async def drive_connect(admin=Depends(require_admin)):
+async def drive_connect(request: Request, admin=Depends(require_admin)):
     """Return the Google consent URL so the frontend can redirect the admin
-    to the Google OAuth flow."""
+    to the Google OAuth flow. The redirect URI is derived from the request
+    host, so the same code works on preview AND production without any
+    environment-variable changes."""
     from drive_storage import build_authorization_url
     try:
-        url = build_authorization_url(state=admin["email"])
-        return {"authorization_url": url}
+        redirect = f"{_public_base_url(request)}/api/admin/drive/callback"
+        url = build_authorization_url(state=admin["email"], redirect_uri=redirect)
+        return {"authorization_url": url, "redirect_uri": redirect}
     except Exception as e:
         raise HTTPException(500, f"Drive OAuth setup failed: {e}")
 
 
 @router.get("/admin/drive/callback")
-async def drive_callback(code: str, state: str):
+async def drive_callback(request: Request, code: str, state: str):
     """Exchange the auth code for tokens, persist globally, then bounce
     the browser back to the Admin Dashboard with a success flag."""
     from drive_storage import exchange_code, GLOBAL_OWNER
     import logging as _logging
     _log = _logging.getLogger(__name__)
+    base = _public_base_url(request)
+    frontend_url = base  # frontend lives at the same origin as the API
+    redirect = f"{base}/api/admin/drive/callback"
     try:
-        creds = exchange_code(code)
+        creds = exchange_code(code, redirect_uri=redirect)
     except Exception as e:
         _log.exception("drive callback: token exchange failed")
         return RedirectResponse(
-            url=f"{os.environ.get('FRONTEND_URL', '')}/admin?drive=error&msg={str(e)[:120]}",
+            url=f"{frontend_url}/admin?drive=error&msg={str(e)[:200]}",
             status_code=302,
         )
     granted = list(creds.get("scopes") or [])
@@ -929,31 +948,28 @@ async def drive_callback(code: str, state: str):
         "https://www.googleapis.com/auth/drive.appdata",
     }
     if not (granted_set & drive_scopes):
-        # Nothing drive-related came back — the OAuth consent screen almost
-        # certainly doesn't have drive.file listed under Scopes, OR the
-        # admin un-checked a box on the consent page.
         msg = (
             "Google did not grant any Drive scope. Open Google Cloud Console "
             "→ APIs & Services → OAuth consent screen → Edit App → Scopes → "
-            "Add or Remove Scopes → check '.../auth/drive.file' → Save, then retry. "
+            "Add or Remove Scopes → check '.../auth/drive' → Save, then retry. "
             f"Granted scopes were: {', '.join(granted) or 'none'}"
         )
         return RedirectResponse(
-            url=f"{os.environ.get('FRONTEND_URL', '')}/admin?drive=error&msg={msg[:400]}",
+            url=f"{frontend_url}/admin?drive=error&msg={msg[:400]}",
             status_code=302,
         )
     await db.drive_credentials.update_one(
         {"owner": GLOBAL_OWNER},
         {"$set": {
             "owner": GLOBAL_OWNER,
-            "connected_by": state,  # the admin email that initiated
+            "connected_by": state,
             "updated_at": now_iso(),
             **creds,
         }},
         upsert=True,
     )
     return RedirectResponse(
-        url=f"{os.environ.get('FRONTEND_URL', '')}/admin?drive=connected",
+        url=f"{frontend_url}/admin?drive=connected",
         status_code=302,
     )
 

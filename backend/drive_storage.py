@@ -41,10 +41,14 @@ GLOBAL_OWNER = "global"
 
 
 # ---------- OAuth flow helpers ----------------------------------------------
-def _flow() -> Flow:
+def _flow(redirect_uri: Optional[str] = None) -> Flow:
     cid = os.environ.get("GOOGLE_CLIENT_ID")
     cs = os.environ.get("GOOGLE_CLIENT_SECRET")
-    redirect = os.environ.get("GOOGLE_DRIVE_REDIRECT_URI")
+    # Prefer the explicit redirect passed by the caller (computed from the
+    # incoming request host). Falls back to env for backward compat. This
+    # lets the same code serve preview and production deployments without
+    # redeploy-time reconfig.
+    redirect = redirect_uri or os.environ.get("GOOGLE_DRIVE_REDIRECT_URI")
     if not (cid and cs and redirect):
         raise RuntimeError("Google Drive env vars not configured")
     return Flow.from_client_config(
@@ -62,8 +66,8 @@ def _flow() -> Flow:
     )
 
 
-def build_authorization_url(state: str) -> str:
-    flow = _flow()
+def build_authorization_url(state: str, redirect_uri: Optional[str] = None) -> str:
+    flow = _flow(redirect_uri=redirect_uri)
     url, _state = flow.authorization_url(
         access_type="offline",
         include_granted_scopes="true",
@@ -73,8 +77,9 @@ def build_authorization_url(state: str) -> str:
     return url
 
 
-def exchange_code(code: str) -> dict:
+def exchange_code(code: str, redirect_uri: Optional[str] = None) -> dict:
     """Return a credentials dict safe to persist in MongoDB."""
+    redirect = redirect_uri or os.environ["GOOGLE_DRIVE_REDIRECT_URI"]
     flow = Flow.from_client_config(
         {
             "web": {
@@ -82,11 +87,11 @@ def exchange_code(code: str) -> dict:
                 "client_secret": os.environ["GOOGLE_CLIENT_SECRET"],
                 "auth_uri": "https://accounts.google.com/o/oauth2/auth",
                 "token_uri": "https://oauth2.googleapis.com/token",
-                "redirect_uris": [os.environ["GOOGLE_DRIVE_REDIRECT_URI"]],
+                "redirect_uris": [redirect],
             }
         },
         scopes=None,  # accept whatever Google granted
-        redirect_uri=os.environ["GOOGLE_DRIVE_REDIRECT_URI"],
+        redirect_uri=redirect,
     )
     flow.fetch_token(code=code)
     c = flow.credentials
