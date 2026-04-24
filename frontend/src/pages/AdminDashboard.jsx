@@ -150,6 +150,20 @@ function DrivePill() {
     setLoading(true);
     try {
       const { data } = await adminApi().get("/admin/drive/connect");
+      // Show the redirect URI to the admin BEFORE redirecting — this lets
+      // them copy-paste the exact URL into Google Cloud Console if the
+      // OAuth client is misconfigured. Prevents the frustrating
+      // `redirect_uri_mismatch` debug spiral.
+      if (data.redirect_uri) {
+        const proceed = window.confirm(
+          "About to redirect you to Google sign-in.\n\n" +
+          "The redirect URI we are sending to Google is:\n\n" +
+          data.redirect_uri + "\n\n" +
+          "This EXACT string must be in your Google Cloud Console → Credentials → OAuth 2.0 Client → Authorized redirect URIs.\n\n" +
+          "Click OK to continue to Google, or Cancel to first add the URI above to Google Cloud Console."
+        );
+        if (!proceed) { setLoading(false); return; }
+      }
       window.location.href = data.authorization_url;
     } catch (_e) {
       toast.error("Could not start Drive OAuth — check backend logs");
