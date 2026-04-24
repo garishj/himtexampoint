@@ -34,7 +34,7 @@ from googleapiclient.errors import HttpError
 
 logger = logging.getLogger(__name__)
 
-SCOPES = ["https://www.googleapis.com/auth/drive.file"]
+SCOPES = ["https://www.googleapis.com/auth/drive"]
 ROOT_FOLDER_NAME = "HIMT Exam Recordings"
 # Sentinel owner value — all recordings live in the one admin's Drive.
 GLOBAL_OWNER = "global"
