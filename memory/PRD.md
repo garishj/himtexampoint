@@ -19,6 +19,16 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **Storage**: Emergent Object Storage (videos, audio, ID cards)
 - **Auth**: JWT admin login + one-time JWT student invite links
 
+## Implemented — 24 Apr 2026 late (invite-for-wrong-test bugfix)
+Garish reported: admin created an invite for the Sample test's "SampleIII" batch, but the invite link opened "Engineering Test". Root cause was `attachAndSelectBatch` in `InvitesPanel` silently auto-attaching a batch from another test onto the currently-active test and creating the invite under it — no confirmation, no visible indicator.
+
+**Fixes**:
+- **Prominent "For test: {title}" banner** above the Create-invite form so the admin always sees which test they are creating invites for. Unmissable — dark navy bar in the form header.
+- **Explicit confirmation dialog** when the admin picks a batch from "Other batches (auto-attach)" group: shows the exact test title and warns that the invite will go under that test (not the test where the batch originated). OK to proceed, Cancel to abort.
+- `InvitesPanel` now receives `testTitle` prop sourced from the tests array in `AdminDashboard`.
+- 27/27 refactor + iteration-6 regression tests pass.
+
+
 ## Implemented — 24 Apr 2026 evening (Service Account fallback)
 OAuth path kept choking on Workspace consent-screen config. Added a second auth mode that bypasses OAuth entirely — the **Service Account + shared folder** flow most production Drive integrations use.
 - `drive_storage.py` now supports two modes keyed by `mode: "oauth"` vs `mode: "service_account"`. `_service_from_doc` builds `SAcreds.from_service_account_info` for SA mode and skips token-refresh bookkeeping (SA creds auto-refresh transparently).

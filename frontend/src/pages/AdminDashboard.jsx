@@ -545,10 +545,16 @@ export default function AdminDashboard() {
                 desc="Pick a single test from the Active Test dropdown to create or manage its invites. Attempts from all tests are available in the Attempts tab."
               />
             ) : (
-              <InvitesPanel testId={activeTestId} invites={invites} onChange={async () => {
-                const { data } = await adminApi().get(`/admin/tests/${activeTestId}/invites`);
-                setInvites(data);
-              }} onTestMissing={() => { setActiveTestId(null); loadTests(); }} />
+              <InvitesPanel
+                testId={activeTestId}
+                testTitle={(tests.find((t) => t.id === activeTestId) || {}).title || ""}
+                invites={invites}
+                onChange={async () => {
+                  const { data } = await adminApi().get(`/admin/tests/${activeTestId}/invites`);
+                  setInvites(data);
+                }}
+                onTestMissing={() => { setActiveTestId(null); loadTests(); }}
+              />
             )}
           </TabsContent>
           <TabsContent value="attempts">
@@ -1166,7 +1172,7 @@ function BankSelectionEditor({ banks, selections, specificIds, onChange }) {
   );
 }
 
-function InvitesPanel({ testId, invites, onChange, onTestMissing }) {
+function InvitesPanel({ testId, testTitle, invites, onChange, onTestMissing }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [batch, setBatch] = useState("");
@@ -1256,9 +1262,12 @@ function InvitesPanel({ testId, invites, onChange, onTestMissing }) {
 
   /**
    * One-click attach: admin picks a batch that exists on another test but
-   * isn't yet on THIS test. We silently add it to test.batches (same as
-   * saveBatches), then select it as the current batch. Saves the "copy
-   * label → paste → add → select" five-click workflow.
+   * isn't yet on THIS test. Now shows an EXPLICIT confirmation with the
+   * test title so the admin can't accidentally attach a batch belonging
+   * to another test and create invites under the wrong test (the bug
+   * Garish reported on Apr 24 — "SampleIII" batch from Sample test got
+   * silently attached to Engineering Test, and the invite went to the
+   * wrong test).
    */
   const attachAndSelectBatch = async (label) => {
     if (!label) return;
@@ -1266,13 +1275,22 @@ function InvitesPanel({ testId, invites, onChange, onTestMissing }) {
       setBatch(label);
       return;
     }
+    const ok = window.confirm(
+      `Batch "${label}" is not yet attached to this test.\n\n` +
+      `Clicking OK will:\n` +
+      `  • Attach "${label}" to "${testTitle || "this test"}"\n` +
+      `  • Create the invite under "${testTitle || "this test"}" (NOT the test where "${label}" was originally used)\n\n` +
+      `The student clicking this invite's link will see "${testTitle || "this test"}".\n\n` +
+      `Continue?`
+    );
+    if (!ok) return;
     try {
       const merged = Array.from(new Set([...(assignedBatches || []), label]));
       await adminApi().patch(`/admin/tests/${testId}`, { batches: merged });
       setAssignedBatches(merged);
       setBatch(label);
       reloadGlobalBatches();
-      toast.success(`Attached "${label}" to this test`);
+      toast.success(`Attached "${label}" to ${testTitle || "this test"}`);
     } catch (e) {
       toast.error(e?.response?.data?.detail || "Failed to attach batch");
     }
@@ -1350,6 +1368,16 @@ function InvitesPanel({ testId, invites, onChange, onTestMissing }) {
       <div className="lg:col-span-1 space-y-4">
         <div className="bg-white border border-slate-200 rounded-sm p-6 h-fit">
           <Overline>Create one-time link</Overline>
+          {/* Prominent active-test banner. The admin MUST see which test they
+              are creating invites for — the "wrong test in invite" bug
+              (Apr 24) happened when this was implicit. */}
+          <div
+            className="mt-3 px-3 py-2 bg-[#0A2540] text-white rounded-sm flex items-center gap-2"
+            data-testid="invite-test-banner"
+          >
+            <span className="text-[9px] font-mono tracking-widest uppercase opacity-70">For test</span>
+            <span className="font-bold text-sm truncate flex-1">{testTitle || "—"}</span>
+          </div>
           <div className="space-y-3 mt-4">
             <div>
               <Label>Student name</Label>
