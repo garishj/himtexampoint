@@ -19,6 +19,16 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **Storage**: Emergent Object Storage (videos, audio, ID cards)
 - **Auth**: JWT admin login + one-time JWT student invite links
 
+## Implemented — 24 Apr 2026 (Mic Check pre-flight)
+- **Pre-exam Mic Check added to Environment Check (Step 01)**. After the candidate enables camera+mic, a new `mic-check-panel` appears with a "Test My Mic" button. Clicking records 4 s from the already-granted session stream, runs a real-time AudioContext VU meter, measures peak RMS, and plays the clip back so the student HEARS their own voice before the exam starts.
+  - Threshold: peak RMS ≥ 0.02 → passes (green check, Proceed unlocked).
+  - Below threshold → clear guidance to switch mic device and retest.
+  - Works with wired, USB, Bluetooth and built-in mics — NO device is blocked.
+  - Gated into `canProceed`, so a candidate cannot enter the test without proving the mic captures their voice.
+  - Directly addresses the bug where wired-headset students at the last exam had their spoken answers lost.
+- 13/13 refactor-regression tests pass.
+
+
 ## Implemented — 23 Apr 2026 late (monolithic recording + ranksheet cleanup)
 - **Ranksheet stripped of severity/penalty/adjusted columns**. Formula simplified to `Final = AI × 0.4 + Human × 0.6`. Admin-visible columns now: Rank · Candidate · AI · Human · Final · Max · Status · Action. Backend unchanged (fields still persisted so nothing breaks).
 - **Webcam + screen recording switched to MONOLITHIC** (no more chunking). `sessionMedia.js` now runs a single `MediaRecorder` with NO `timeslice` from Environment Check until submit; accumulated `ondataavailable` blobs become ONE webm on `stop()`. On submit, `POST /recording` uploads the full session in one request (5× exp-backoff retries, 4-min timeout per attempt). Eliminates the 14-30 s truncation bug caused by chunk uploads queuing up under network stress. Verified live: 60 MB upload → 200 OK in 9.3 s → admin byte-range playback works.

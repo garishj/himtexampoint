@@ -6,7 +6,7 @@ import { setSessionCamStream, startSessionWebcamRecording, hasSessionWebcamRecor
 import { Button } from "../components/ui/button";
 import { Logo, Overline } from "../components/himt/Primitives";
 import { toast } from "sonner";
-import { Camera, IdCard, Rotate3D, CheckCircle2, ArrowRight, Upload, RefreshCw, Loader2, Monitor, HelpCircle } from "lucide-react";
+import { Camera, IdCard, Rotate3D, CheckCircle2, ArrowRight, Upload, RefreshCw, Loader2, Monitor, HelpCircle, Mic, Play } from "lucide-react";
 import { getScreenStream, stopAllTracks } from "../lib/media";
 
 const DIRECTIONS = ["Front", "Left", "Right", "Behind"];
@@ -18,6 +18,10 @@ export default function EnvironmentCheck() {
   const [test, setTest] = useState(null);
   const [stream, setStream] = useState(null);
   const [camOk, setCamOk] = useState(false);
+  const [micOk, setMicOk] = useState(false);        // set true after mic-check passes
+  const [micTesting, setMicTesting] = useState(false);
+  const [micPlayback, setMicPlayback] = useState(null); // dataURL of the 4s test clip
+  const [micPeak, setMicPeak] = useState(0);         // max RMS observed during the test
   const [idUploaded, setIdUploaded] = useState(false);
   const [idOCR, setIdOCR] = useState(null);
   const [idPreviewUrl, setIdPreviewUrl] = useState(null); // data-URL of last captured ID card shown to student
@@ -268,7 +272,83 @@ export default function EnvironmentCheck() {
   }, [idPreviewUrl]);
   const idOk = !requireId || idUploaded;
   const screenOk = !requireScreenProbe || screenProbeStatus === "ok";
-  const canProceed = camOk && idOk && allEnvDone && screenOk;
+  const canProceed = camOk && micOk && idOk && allEnvDone && screenOk;
+
+  // Mic check — records a 4-second clip from the already-granted session
+  // stream, measures peak RMS (so dead / muted / wrong-device mics are
+  // caught), and plays the clip back so the candidate HEARS their own
+  // voice before the real exam starts. Works for wired, USB, Bluetooth,
+  // built-in mics alike — we never block a device, we only verify audio
+  // is actually reaching us.
+  const runMicTest = async () => {
+    if (!stream) return toast.error("Enable the camera first");
+    const audioTracks = stream.getAudioTracks ? stream.getAudioTracks() : [];
+    if (audioTracks.length === 0) {
+      toast.error("No microphone detected on this browser.");
+      return;
+    }
+    setMicTesting(true);
+    setMicPlayback(null);
+    setMicPeak(0);
+    const audioOnly = new MediaStream(audioTracks);
+    // Live VU meter via AudioContext (parallel to MediaRecorder).
+    let ctx = null, analyser = null, data = null, peak = 0, raf = 0;
+    try {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = ctx.createMediaStreamSource(audioOnly);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      data = new Uint8Array(analyser.fftSize);
+      src.connect(analyser);
+      const loop = () => {
+        analyser.getByteTimeDomainData(data);
+        let sumSq = 0;
+        for (let i = 0; i < data.length; i++) {
+          const v = (data[i] - 128) / 128;
+          sumSq += v * v;
+        }
+        const rms = Math.sqrt(sumSq / data.length);
+        if (rms > peak) { peak = rms; setMicPeak(peak); }
+        raf = requestAnimationFrame(loop);
+      };
+      loop();
+    } catch (_e) { /* AudioContext unavailable — proceed without live VU */ }
+
+    const mime = (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported("audio/webm;codecs=opus"))
+      ? "audio/webm;codecs=opus" : "audio/webm";
+    const chunks = [];
+    let rec;
+    try {
+      rec = new MediaRecorder(audioOnly, { mimeType: mime });
+    } catch (_e) {
+      rec = new MediaRecorder(audioOnly);
+    }
+    rec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+    const done = new Promise((resolve) => { rec.onstop = resolve; });
+    rec.start();
+    await new Promise((r) => setTimeout(r, 4000));
+    try { rec.stop(); } catch (_e) { /* noop */ }
+    await done;
+    cancelAnimationFrame(raf);
+    try { if (ctx && ctx.state !== "closed") ctx.close().catch(() => {}); } catch (_e) {}
+
+    const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+    const url = URL.createObjectURL(blob);
+    setMicPlayback(url);
+    setMicTesting(false);
+    // Threshold: 0.02 RMS ≈ normal conversational speech picked up at
+    // arm's length. Below that we consider the mic effectively dead.
+    if (peak >= 0.02) {
+      setMicOk(true);
+      toast.success("Microphone detected your voice. Listen back to confirm.");
+    } else {
+      setMicOk(false);
+      toast.error("No voice detected. Speak into the mic and run the test again, or select a different mic from your browser/OS settings.", { duration: 10000 });
+    }
+  };
+
+  // Clean up object URL on unmount / retest.
+  useEffect(() => () => { try { if (micPlayback) URL.revokeObjectURL(micPlayback); } catch (_e) {} }, [micPlayback]);
 
   const runScreenProbe = async () => {
     setScreenProbeStatus("probing");
@@ -348,9 +428,9 @@ export default function EnvironmentCheck() {
             number="01"
             icon={Camera}
             title="Enable camera & microphone"
-            done={camOk}
+            done={camOk && micOk}
             testid="step-camera"
-            isActive={!camOk}
+            isActive={!camOk || !micOk}
             nextLabel={requireId ? "Capture your ID card" : requireEnvScan ? "360° room scan" : requireScreenProbe ? "Test screen sharing" : "Enter test"}
           >
             <div className="bg-black aspect-video rounded-sm overflow-hidden">
@@ -372,6 +452,75 @@ export default function EnvironmentCheck() {
                     Session recording · running
                   </div>
                 )}
+
+                {/* Mic check — MUST pass before the candidate can proceed.
+                    Surfaces a dead / muted / wrong-device mic before the
+                    exam instead of at playback time. Works with wired,
+                    USB, Bluetooth, and built-in mics — we only verify
+                    audio is reaching us, never block a device type. */}
+                <div className="mt-4 border border-slate-200 rounded-sm p-3" data-testid="mic-check-panel">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-sm font-bold text-[#0A2540]">
+                      <Mic size={14} /> Mic Check
+                      {micOk && <CheckCircle2 size={14} className="text-green-600" />}
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={runMicTest}
+                      disabled={micTesting}
+                      className="rounded-sm text-xs"
+                      data-testid="mic-test-btn"
+                    >
+                      {micTesting ? (
+                        <><Loader2 size={12} className="mr-1 animate-spin" /> Recording 4s…</>
+                      ) : (
+                        <>{micOk ? "Redo Mic Test" : "Test My Mic"}</>
+                      )}
+                    </Button>
+                  </div>
+                  {/* Live VU meter (while recording) */}
+                  {micTesting && (
+                    <div className="mt-3">
+                      <div className="h-2 w-full bg-slate-100 rounded-sm overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-100 ${micPeak >= 0.02 ? "bg-green-500" : "bg-amber-400"}`}
+                          style={{ width: `${Math.min(100, Math.round(micPeak * 400))}%` }}
+                          data-testid="mic-vu-meter"
+                        />
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500 mt-1">
+                        Speak clearly: "Testing, one, two, three"
+                      </div>
+                    </div>
+                  )}
+                  {/* Result + playback */}
+                  {!micTesting && micPlayback && (
+                    <div className="mt-3 space-y-2">
+                      <audio src={micPlayback} controls className="w-full" data-testid="mic-playback" />
+                      {micOk ? (
+                        <div className="flex items-start gap-2 text-xs text-green-700">
+                          <CheckCircle2 size={14} className="flex-shrink-0 mt-0.5" />
+                          <span>Voice captured — peak level {Math.round(micPeak * 100)}%. Listen to confirm your voice is clear.</span>
+                        </div>
+                      ) : (
+                        <div className="flex items-start gap-2 text-xs text-red-700">
+                          <span className="font-bold">✕</span>
+                          <span>
+                            Very low audio (peak {Math.round(micPeak * 100)}%).
+                            Speak louder or select a different microphone in your browser's
+                            address-bar mic icon or OS sound settings, then press <strong>Redo Mic Test</strong>.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {!micTesting && !micPlayback && (
+                    <div className="text-[11px] text-slate-500 mt-2 leading-snug">
+                      Records 4 seconds of audio and plays it back so you can confirm your mic (any type — wired, USB, Bluetooth, built-in) is capturing clearly before the exam starts.
+                    </div>
+                  )}
+                </div>
               </>
             )}
           </Step>
@@ -623,6 +772,13 @@ export default function EnvironmentCheck() {
             disabled={!canProceed}
             className="bg-white text-[#0A2540] hover:bg-white/90 rounded-sm px-8 py-6 text-base font-bold disabled:opacity-50"
             data-testid="proceed-to-test-btn"
+            title={!canProceed ? (
+              !camOk ? "Enable your camera first" :
+              !micOk ? "Run the Mic Check first — we need to verify your voice is captured" :
+              !idOk ? "Capture your ID card first" :
+              !allEnvDone ? "Complete the 360° room scan first" :
+              !screenOk ? "Test screen sharing first" : ""
+            ) : ""}
           >
             Enter Test <ArrowRight size={18} className="ml-2" />
           </Button>
