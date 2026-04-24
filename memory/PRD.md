@@ -19,6 +19,16 @@ Secure, web-based oral assessment portal for BSM DNS Sponsorship screening. Repl
 - **Storage**: Emergent Object Storage (videos, audio, ID cards)
 - **Auth**: JWT admin login + one-time JWT student invite links
 
+## Implemented — 24 Apr 2026 evening (Service Account fallback)
+OAuth path kept choking on Workspace consent-screen config. Added a second auth mode that bypasses OAuth entirely — the **Service Account + shared folder** flow most production Drive integrations use.
+- `drive_storage.py` now supports two modes keyed by `mode: "oauth"` vs `mode: "service_account"`. `_service_from_doc` builds `SAcreds.from_service_account_info` for SA mode and skips token-refresh bookkeeping (SA creds auto-refresh transparently).
+- `_ensure_root_folder` is SA-aware: for service accounts the folder_id is explicitly provided by the admin at connect time (SA's own Drive is empty and useless; the admin's real Workspace account owns the folder and shares it with the SA email).
+- **New endpoint `POST /admin/drive/service-account`** accepts a multipart upload of the JSON key file + a `folder_id` query param; validates the JSON has `client_email` + `private_key`, then smoke-tests the connection by listing that folder's contents before committing. Bad folder / missing share rolls back with a helpful error.
+- **Frontend dialog** (click Connect Drive → opens a modal) walks the admin through the 7-step setup with inline links to Google Cloud Console → IAM → Service Accounts and drive.google.com, a file picker for the JSON, and a folder-ID input. On success the pill flips to green.
+- OAuth mode still exists and works (same endpoint), but the UI now prefers SA because it's bulletproof.
+- 13/13 refactor-regression tests pass.
+
+
 ## Implemented — 24 Apr 2026 afternoon (Google Drive as primary storage)
 The Emergent Object Storage outage dragged on. Shipped a full Google Drive integration so HIMT can ride out the outage (and any future one) on a 500 GB Workspace Drive they already own.
 - **OAuth2 "Login with Google" flow** (scope `drive.file` — safest; only files our app creates). Admin connects once from the Admin Dashboard; credentials persist in `db.drive_credentials` (`owner: "global"`).

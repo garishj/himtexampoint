@@ -987,6 +987,72 @@ async def admin_drive_disconnect(admin=Depends(require_admin)):
     return {"ok": True}
 
 
+@router.post("/admin/drive/service-account")
+async def admin_drive_service_account(
+    key_file: UploadFile = File(...),
+    folder_id: str = Query(...),
+    admin=Depends(require_admin),
+):
+    """Connect Drive via a service-account key + a pre-shared folder ID.
+    The admin must:
+      1. Create a service account in Google Cloud IAM
+      2. Download the JSON key file
+      3. In Drive, create a folder and share it with the service account
+         email as Editor
+      4. Copy the folder ID from the folder's URL (last path segment)
+      5. Upload the JSON here along with the folder ID
+
+    This path bypasses the OAuth consent screen entirely — the single
+    most reliable way to connect Drive for Workspace deployments."""
+    import json
+    from drive_storage import save_service_account, GLOBAL_OWNER
+    raw = await key_file.read()
+    try:
+        key_json = json.loads(raw.decode("utf-8"))
+    except Exception as e:
+        raise HTTPException(400, f"Invalid JSON: {e}")
+    try:
+        doc = save_service_account(
+            db_coll=db.drive_credentials,
+            key_json=key_json,
+            folder_id=folder_id.strip(),
+            connected_by=admin["email"],
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    await db.drive_credentials.update_one(
+        {"owner": GLOBAL_OWNER},
+        {"$set": doc},
+        upsert=True,
+    )
+    # Smoke-test the connection — write a tiny marker file so the admin
+    # immediately sees whether the folder_id is valid and the service
+    # account has write access.
+    from drive_storage import put_to_drive, get_service
+    try:
+        service, _ = await get_service(db)
+        # Just probe listing — cheaper than a write.
+        import asyncio
+
+        def _probe():
+            return service.files().list(
+                q=f"'{folder_id.strip()}' in parents",
+                pageSize=1,
+                fields="files(id,name)",
+            ).execute()
+        await asyncio.to_thread(_probe)
+    except Exception as e:
+        # Roll back — bad folder or bad permissions.
+        await db.drive_credentials.delete_one({"owner": GLOBAL_OWNER})
+        raise HTTPException(
+            400,
+            f"Could not access folder {folder_id}: {e}. Double-check the "
+            "folder ID (it's the last path segment of the folder's URL) "
+            f"and that you shared it with {doc['client_email']} as Editor.",
+        )
+    return {"ok": True, "email": doc["client_email"], "folder_id": doc["root_folder_id"]}
+
+
 @router.get("/admin/docs/student-instructions")
 async def student_instructions(admin=Depends(require_admin)):
     return Response(

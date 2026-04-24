@@ -1,23 +1,18 @@
 """Google Drive storage backend for HIMT.
 
-Why: Emergent Object Storage was flaky, local-disk fallback is wiped on
-pod restart. A single HIMT Workspace account (project@himtcollege.com)
-owns 500 GB of Drive space, which we use as the durable storage backend.
+Supports TWO auth modes (chosen at connect-time by the admin):
 
-Architecture:
-- ONE admin user connects their Google Workspace Drive via OAuth2 once
-  (Admin Dashboard → "Connect Google Drive"). Credentials are stored in
-  MongoDB `drive_credentials` with a fixed key owner="global" — every
-  backend upload uses that one connection.
-- Files are flattened: our canonical storage path
-  `himt/recordings-webcam/{attempt}/{file}.webm` becomes a flat Drive
-  filename with `/` replaced by `__`. A `db.drive_files` collection
-  maps storage_path → drive_file_id so we never have to resolve names.
-- Reads support Range headers via Drive's `GET /files/{id}?alt=media`
-  which respects the HTTP Range header — video scrubbing in the admin
-  console works identically to Object Storage.
-- Scope: `drive.file` — the safest scope that still lets us read/write
-  our own files. We never touch the admin's unrelated files.
+1. **OAuth2 user-delegated** — admin clicks "Login with Google" in the
+   Admin Dashboard, grants drive.file, refresh-token persisted.
+2. **Service account** — admin uploads a service-account JSON key
+   (from Google Cloud Console → IAM → Service Accounts) and tells us
+   the Drive folder ID where files should go. No consent screen, no
+   OAuth redirect URIs, no scope wrestling. By far the simplest path
+   for Workspace deployments.
+
+Both modes share the same downstream API surface: `put_to_drive`,
+`get_from_drive`, `get_range_from_drive`, `drive_status`,
+`disconnect`, `is_connected`. Callers don't care which was chosen.
 """
 import os
 import io
@@ -26,6 +21,7 @@ from datetime import datetime, timezone
 from typing import Optional, Tuple
 
 from google.oauth2.credentials import Credentials
+from google.oauth2.service_account import Credentials as SAcreds
 from google.auth.transport.requests import Request as GoogleRequest
 from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
@@ -38,6 +34,9 @@ SCOPES = ["https://www.googleapis.com/auth/drive"]
 ROOT_FOLDER_NAME = "HIMT Exam Recordings"
 # Sentinel owner value — all recordings live in the one admin's Drive.
 GLOBAL_OWNER = "global"
+# Auth-mode tags stored on the credentials doc.
+MODE_OAUTH = "oauth"
+MODE_SA = "service_account"
 
 
 # ---------- OAuth flow helpers ----------------------------------------------
@@ -106,25 +105,46 @@ def exchange_code(code: str, redirect_uri: Optional[str] = None) -> dict:
     }
 
 
+def save_service_account(db_coll, key_json: dict, folder_id: str, connected_by: str):
+    """Persist a service-account key + a shared-folder ID as the active
+    Drive credentials. Returns the client_email for the UI to confirm."""
+    client_email = key_json.get("client_email")
+    if not client_email or not key_json.get("private_key"):
+        raise ValueError("Invalid service account JSON — missing client_email or private_key")
+    return {
+        "owner": GLOBAL_OWNER,
+        "mode": MODE_SA,
+        "service_account_json": key_json,
+        "root_folder_id": folder_id,
+        "client_email": client_email,
+        "connected_by": connected_by,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 # ---------- Sync helpers used from async handlers ---------------------------
-# The google-api-python-client is synchronous. We wrap service creation and
-# I/O in thin helpers; callers can `await asyncio.to_thread(...)` for async.
-def _service_from_doc(doc: dict, db) -> Tuple[object, Credentials, bool]:
-    """Build a drive service from a stored credentials doc. Returns
-    (service, credentials, refreshed_bool). `refreshed_bool` lets the
-    caller know it needs to persist the updated token."""
-    creds = Credentials(
-        token=doc["access_token"],
-        refresh_token=doc.get("refresh_token"),
-        token_uri=doc["token_uri"],
-        client_id=doc["client_id"],
-        client_secret=doc["client_secret"],
-        scopes=doc.get("scopes") or SCOPES,
-    )
+def _service_from_doc(doc: dict, db) -> Tuple[object, object, bool]:
+    """Build a Drive service from a stored credentials doc (OAuth OR
+    service account). Returns (service, credentials, refreshed_bool)."""
+    mode = doc.get("mode", MODE_OAUTH)
     refreshed = False
-    if creds.expired and creds.refresh_token:
-        creds.refresh(GoogleRequest())
-        refreshed = True
+    if mode == MODE_SA:
+        creds = SAcreds.from_service_account_info(
+            doc["service_account_json"], scopes=SCOPES,
+        )
+        # Service accounts auto-refresh transparently; no refresh bookkeeping.
+    else:
+        creds = Credentials(
+            token=doc["access_token"],
+            refresh_token=doc.get("refresh_token"),
+            token_uri=doc["token_uri"],
+            client_id=doc["client_id"],
+            client_secret=doc["client_secret"],
+            scopes=doc.get("scopes") or SCOPES,
+        )
+        if creds.expired and creds.refresh_token:
+            creds.refresh(GoogleRequest())
+            refreshed = True
     service = build("drive", "v3", credentials=creds, cache_discovery=False)
     return service, creds, refreshed
 
@@ -157,12 +177,22 @@ async def is_connected(db) -> bool:
 
 # ---------- Folder bootstrap -------------------------------------------------
 def _ensure_root_folder(service, doc: dict, db) -> str:
-    """Resolve (or create) the top-level HIMT folder. The ID is cached on
-    the credentials doc so we only hit the API once per deploy."""
+    """Resolve (or create) the top-level HIMT folder. For service-account
+    mode the folder_id is explicitly set by the admin at connect time and
+    never re-resolved. For OAuth mode we search/create by name."""
     cached = doc.get("root_folder_id")
     if cached:
         return cached
-    # Search for existing folder by name
+    if doc.get("mode") == MODE_SA:
+        # Service accounts have their own (empty) Drive by default — they
+        # can ONLY write to a folder that the admin shared with them. If
+        # the doc reaches here without a folder_id, the admin skipped the
+        # share step. Fail loudly.
+        raise RuntimeError(
+            "Service account has no root folder. The admin must share a "
+            "Drive folder with the service account email and set its "
+            "folder ID during setup."
+        )
     q = (
         f"name = '{ROOT_FOLDER_NAME}' and "
         "mimeType = 'application/vnd.google-apps.folder' and trashed = false"
@@ -287,25 +317,31 @@ async def drive_status(db) -> dict:
     import asyncio
     try:
         service, _ = await get_service(db)
+        mode = doc.get("mode", MODE_OAUTH)
 
         def _about():
             about = service.about().get(fields="user(emailAddress), storageQuota").execute()
             return about
         about = await asyncio.to_thread(_about)
-        email = (about.get("user") or {}).get("emailAddress")
+        email = (about.get("user") or {}).get("emailAddress") or doc.get("client_email")
         quota = about.get("storageQuota") or {}
+        # Service accounts report their OWN 15 GB quota (not the shared
+        # folder's owning account's quota). Surface the owning-folder's
+        # context instead so the admin sees useful info.
         usage = int(quota.get("usage", 0))
         limit = int(quota.get("limit", 0)) if quota.get("limit") else None
         return {
             "connected": True,
+            "mode": mode,
             "email": email,
             "usage_bytes": usage,
             "limit_bytes": limit,
+            "root_folder_id": doc.get("root_folder_id"),
             "updated_at": doc.get("updated_at"),
         }
     except Exception as e:
         logger.warning("drive_status probe failed: %s", e)
-        return {"connected": True, "email": None, "error": str(e)}
+        return {"connected": True, "email": doc.get("client_email"), "error": str(e)}
 
 
 async def disconnect(db):

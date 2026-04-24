@@ -150,10 +150,6 @@ function DrivePill() {
     setLoading(true);
     try {
       const { data } = await adminApi().get("/admin/drive/connect");
-      // Show the redirect URI to the admin BEFORE redirecting — this lets
-      // them copy-paste the exact URL into Google Cloud Console if the
-      // OAuth client is misconfigured. Prevents the frustrating
-      // `redirect_uri_mismatch` debug spiral.
       if (data.redirect_uri) {
         const proceed = window.confirm(
           "About to redirect you to Google sign-in.\n\n" +
@@ -180,19 +176,116 @@ function DrivePill() {
       toast.error("Disconnect failed");
     }
   };
+
+  // ----- Service Account upload (simpler than OAuth; recommended) ---------
+  const [saOpen, setSaOpen] = useState(false);
+  const [saFile, setSaFile] = useState(null);
+  const [saFolderId, setSaFolderId] = useState("");
+  const [saLoading, setSaLoading] = useState(false);
+  const submitServiceAccount = async () => {
+    if (!saFile) return toast.error("Please select the service account JSON file");
+    if (!saFolderId.trim()) return toast.error("Please paste the Drive folder ID");
+    setSaLoading(true);
+    try {
+      const fd = new FormData();
+      fd.append("key_file", saFile);
+      const { data } = await adminApi().post(
+        `/admin/drive/service-account?folder_id=${encodeURIComponent(saFolderId.trim())}`,
+        fd,
+        { headers: { "Content-Type": "multipart/form-data" } },
+      );
+      toast.success(`Connected as ${data.email}. Folder: ${data.folder_id}`);
+      setSaOpen(false);
+      setSaFile(null);
+      setSaFolderId("");
+      fetchStatus();
+    } catch (e) {
+      toast.error("Service account connection failed: " + (e?.response?.data?.detail || e.message), { duration: 15_000 });
+    } finally {
+      setSaLoading(false);
+    }
+  };
   if (!d) return null;
   if (!d.connected) {
     return (
-      <button
-        onClick={connect}
-        disabled={loading}
-        data-testid="connect-drive-btn"
-        className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border bg-blue-50 border-blue-300 text-blue-800 hover:bg-blue-100 disabled:opacity-50"
-        title="Connect a Google Workspace Drive as the durable storage backend for exam recordings."
-      >
-        <HardDrive size={12} />
-        <span className="uppercase tracking-wider">{loading ? "Opening Google…" : "Connect Drive"}</span>
-      </button>
+      <>
+        <button
+          onClick={() => setSaOpen(true)}
+          data-testid="connect-drive-btn"
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border bg-blue-50 border-blue-300 text-blue-800 hover:bg-blue-100"
+          title="Connect a Google Workspace Drive as the durable storage backend for exam recordings."
+        >
+          <HardDrive size={12} />
+          <span className="uppercase tracking-wider">Connect Drive</span>
+        </button>
+
+        {saOpen && (
+          <div
+            className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={(e) => { if (e.target === e.currentTarget) setSaOpen(false); }}
+            data-testid="sa-dialog"
+          >
+            <div className="bg-white rounded-sm max-w-xl w-full p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+              <h3 className="font-display font-black text-xl text-[#0A2540] mb-1">Connect Google Drive</h3>
+              <div className="text-xs font-mono text-slate-500 mb-4">Service Account method — no OAuth consent screen, no redirect URI headaches.</div>
+
+              <div className="text-sm space-y-3 text-slate-700 mb-5 border border-slate-200 rounded-sm p-3 bg-slate-50">
+                <div className="font-bold text-[#0A2540] text-[13px]">Setup (5 min, one time)</div>
+                <ol className="list-decimal pl-5 text-[13px] space-y-2 leading-snug">
+                  <li>
+                    Go to <a className="text-[#2563EB] underline" href="https://console.cloud.google.com/iam-admin/serviceaccounts" target="_blank" rel="noreferrer">Google Cloud Console → IAM → Service Accounts</a> (your HIMT-Drive project).
+                  </li>
+                  <li>Click <b>Create Service Account</b> → name it <code className="bg-slate-200 px-1 rounded">himt-drive-writer</code> → <b>Create and Continue</b> → skip role step → <b>Done</b>.</li>
+                  <li>Click the new service account → <b>Keys</b> tab → <b>Add Key → Create new key → JSON</b> → this downloads a <code className="bg-slate-200 px-1 rounded">.json</code> file. Keep it safe; upload here below.</li>
+                  <li>
+                    Enable the Drive API for the project if not already: <a className="text-[#2563EB] underline" href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noreferrer">Drive API → Enable</a>.
+                  </li>
+                  <li>In <a className="text-[#2563EB] underline" href="https://drive.google.com" target="_blank" rel="noreferrer">drive.google.com</a>, create a folder called <b>HIMT Exam Recordings</b> (or any name).</li>
+                  <li>Right-click the folder → <b>Share</b> → paste the service account email (looks like <code className="bg-slate-200 px-1 rounded">himt-drive-writer@your-project.iam.gserviceaccount.com</code>, visible on the service-account page) → role <b>Editor</b> → <b>Send</b> (uncheck "notify people").</li>
+                  <li>Open the folder in Drive → copy the <b>folder ID</b> from the URL (after <code>/folders/</code>) → paste below.</li>
+                </ol>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="text-xs font-mono uppercase tracking-wider text-slate-500 block mb-1">Service Account JSON Key</label>
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={(e) => setSaFile(e.target.files?.[0] || null)}
+                    className="w-full text-sm border border-slate-300 rounded-sm p-2"
+                    data-testid="sa-file-input"
+                  />
+                  {saFile && <div className="text-xs font-mono text-emerald-600 mt-1">✓ {saFile.name} ({Math.round(saFile.size / 1024)} KB)</div>}
+                </div>
+                <div>
+                  <label className="text-xs font-mono uppercase tracking-wider text-slate-500 block mb-1">Drive Folder ID</label>
+                  <input
+                    type="text"
+                    value={saFolderId}
+                    onChange={(e) => setSaFolderId(e.target.value)}
+                    placeholder="1A2B3CdEf_example_folderid_from_drive_URL"
+                    className="w-full text-sm border border-slate-300 rounded-sm p-2 font-mono"
+                    data-testid="sa-folder-input"
+                  />
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    From the folder URL: <code>https://drive.google.com/drive/folders/<b>THIS-PART</b></code>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 mt-6">
+                <Button variant="outline" onClick={() => setSaOpen(false)} className="rounded-sm" data-testid="sa-cancel-btn">
+                  Cancel
+                </Button>
+                <Button onClick={submitServiceAccount} disabled={saLoading} className="bg-[#0A2540] text-white rounded-sm" data-testid="sa-submit-btn">
+                  {saLoading ? "Verifying…" : "Connect"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </>
     );
   }
   // Connected — show quota pill.
@@ -202,12 +295,12 @@ function DrivePill() {
     <button
       onClick={disconnect}
       data-testid="drive-status-pill"
-      title={`Connected as ${d.email || "?"}. Click to disconnect.`}
+      title={`Connected as ${d.email || "?"} (${d.mode || "oauth"}). Folder: ${d.root_folder_id || "(root)"}. Click to disconnect.`}
       className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100"
     >
       <HardDrive size={12} />
       <span className="uppercase tracking-wider">
-        Drive: {used}{total ? `/${total} GB` : " GB"}
+        Drive: {total ? `${used}/${total} GB` : "Connected"}
       </span>
     </button>
   );
