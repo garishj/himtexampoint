@@ -20,6 +20,11 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional, Tuple
 
+# Allow Google to return broader scopes than requested (e.g. drive when we
+# asked for drive.file) without the requests-oauthlib library raising
+# TokenUpdated.  Must be set before any oauthlib import.
+os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
+
 from google.oauth2.credentials import Credentials
 from google.oauth2.service_account import Credentials as SAcreds
 from google.auth.transport.requests import Request as GoogleRequest
@@ -92,7 +97,36 @@ def exchange_code(code: str, redirect_uri: Optional[str] = None) -> dict:
         scopes=SCOPES,  # must match what was requested so credentials.scopes is populated
         redirect_uri=redirect,
     )
-    flow.fetch_token(code=code)
+    try:
+        flow.fetch_token(code=code)
+    except Exception as e:
+        # requests-oauthlib raises TokenUpdated when Google returns broader
+        # scopes than requested (common when user re-connects). The token IS
+        # valid — extract credentials from the exception's token payload.
+        token = getattr(e, "token", None)
+        if token and token.get("access_token"):
+            logger.info("drive exchange_code: scope relaxed (%s), proceeding", e)
+            from google.oauth2.credentials import Credentials as _Creds
+            import google.auth.transport.requests as _gtr
+            c_relaxed = _Creds(
+                token=token["access_token"],
+                refresh_token=token.get("refresh_token"),
+                token_uri="https://oauth2.googleapis.com/token",
+                client_id=os.environ["GOOGLE_CLIENT_ID"],
+                client_secret=os.environ["GOOGLE_CLIENT_SECRET"],
+                scopes=token.get("scope", "").split() or SCOPES,
+            )
+            raw_scope = token.get("scope", "")
+            return {
+                "access_token": c_relaxed.token,
+                "refresh_token": c_relaxed.refresh_token,
+                "token_uri": c_relaxed.token_uri,
+                "client_id": c_relaxed.client_id,
+                "client_secret": c_relaxed.client_secret,
+                "scopes": [s for s in raw_scope.split() if s] or SCOPES,
+                "expiry": None,
+            }
+        raise
     c = flow.credentials
     # credentials.scopes may be None when library doesn't pick up token response scope;
     # fall back to the raw token's scope string from the OAuth2Session.
