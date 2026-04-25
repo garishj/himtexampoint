@@ -89,18 +89,24 @@ def exchange_code(code: str, redirect_uri: Optional[str] = None) -> dict:
                 "redirect_uris": [redirect],
             }
         },
-        scopes=None,  # accept whatever Google granted
+        scopes=SCOPES,  # must match what was requested so credentials.scopes is populated
         redirect_uri=redirect,
     )
     flow.fetch_token(code=code)
     c = flow.credentials
+    # credentials.scopes may be None when library doesn't pick up token response scope;
+    # fall back to the raw token's scope string from the OAuth2Session.
+    granted_scopes = list(c.scopes or [])
+    if not granted_scopes:
+        raw_scope = getattr(flow.oauth2session, "token", {}).get("scope", "")
+        granted_scopes = [s for s in raw_scope.split() if s]
     return {
         "access_token": c.token,
         "refresh_token": c.refresh_token,
         "token_uri": c.token_uri,
         "client_id": c.client_id,
         "client_secret": c.client_secret,
-        "scopes": list(c.scopes or []),
+        "scopes": granted_scopes,
         "expiry": c.expiry.replace(tzinfo=timezone.utc).isoformat() if c.expiry else None,
     }
 
