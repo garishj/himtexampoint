@@ -45,16 +45,21 @@ MODE_SA = "service_account"
 
 
 # ---------- OAuth flow helpers ----------------------------------------------
-def _flow(redirect_uri: Optional[str] = None) -> Flow:
-    cid = os.environ.get("GOOGLE_CLIENT_ID")
-    cs = os.environ.get("GOOGLE_CLIENT_SECRET")
-    # Prefer the explicit redirect passed by the caller (computed from the
-    # incoming request host). Falls back to env for backward compat. This
-    # lets the same code serve preview and production deployments without
-    # redeploy-time reconfig.
-    redirect = redirect_uri or os.environ.get("GOOGLE_DRIVE_REDIRECT_URI")
+def _flow(redirect_uri: Optional[str] = None,
+          client_id: Optional[str] = None,
+          client_secret: Optional[str] = None) -> Flow:
+    """Build an OAuth2 Flow.  client_id / client_secret come from the caller
+    (loaded from MongoDB by the async route handler) with env-var fallback so
+    the function still works during local dev without a DB round-trip."""
+    cid = client_id or os.environ.get("GOOGLE_CLIENT_ID", "")
+    cs  = client_secret or os.environ.get("GOOGLE_CLIENT_SECRET", "")
+    redirect = redirect_uri or os.environ.get("GOOGLE_DRIVE_REDIRECT_URI", "")
     if not (cid and cs and redirect):
-        raise RuntimeError("Google Drive env vars not configured")
+        raise RuntimeError(
+            "Google Drive credentials not configured. "
+            "Please enter your Client ID and Secret in the Admin Dashboard "
+            "→ Connect Drive → OAuth Setup."
+        )
     return Flow.from_client_config(
         {
             "web": {
@@ -70,66 +75,62 @@ def _flow(redirect_uri: Optional[str] = None) -> Flow:
     )
 
 
-def build_authorization_url(state: str, redirect_uri: Optional[str] = None) -> str:
-    flow = _flow(redirect_uri=redirect_uri)
+def build_authorization_url(state: str,
+                             redirect_uri: Optional[str] = None,
+                             client_id: Optional[str] = None,
+                             client_secret: Optional[str] = None) -> str:
+    flow = _flow(redirect_uri=redirect_uri, client_id=client_id, client_secret=client_secret)
     url, _state = flow.authorization_url(
         access_type="offline",
         include_granted_scopes="true",
-        prompt="consent",   # force refresh_token to be returned every time
+        prompt="consent",   # force refresh_token every time
         state=state,
     )
     return url
 
 
-def exchange_code(code: str, redirect_uri: Optional[str] = None) -> dict:
-    """Return a credentials dict safe to persist in MongoDB."""
-    redirect = redirect_uri or os.environ["GOOGLE_DRIVE_REDIRECT_URI"]
+def exchange_code(code: str,
+                  redirect_uri: Optional[str] = None,
+                  client_id: Optional[str] = None,
+                  client_secret: Optional[str] = None) -> dict:
+    """Exchange an auth code for tokens. client_id/client_secret are injected
+    by the async route handler from MongoDB so this works without env vars."""
+    cid = client_id or os.environ.get("GOOGLE_CLIENT_ID", "")
+    cs  = client_secret or os.environ.get("GOOGLE_CLIENT_SECRET", "")
+    redirect = redirect_uri or os.environ.get("GOOGLE_DRIVE_REDIRECT_URI", "")
     flow = Flow.from_client_config(
         {
             "web": {
-                "client_id": os.environ["GOOGLE_CLIENT_ID"],
-                "client_secret": os.environ["GOOGLE_CLIENT_SECRET"],
+                "client_id": cid,
+                "client_secret": cs,
                 "auth_uri": "https://accounts.google.com/o/oauth2/auth",
                 "token_uri": "https://oauth2.googleapis.com/token",
                 "redirect_uris": [redirect],
             }
         },
-        scopes=SCOPES,  # must match what was requested so credentials.scopes is populated
+        scopes=SCOPES,
         redirect_uri=redirect,
     )
     try:
         flow.fetch_token(code=code)
     except Exception as e:
         # requests-oauthlib raises TokenUpdated when Google returns broader
-        # scopes than requested (common when user re-connects). The token IS
-        # valid — extract credentials from the exception's token payload.
+        # scopes than requested.  The token IS valid — extract it directly.
         token = getattr(e, "token", None)
         if token and token.get("access_token"):
             logger.info("drive exchange_code: scope relaxed (%s), proceeding", e)
-            from google.oauth2.credentials import Credentials as _Creds
-            import google.auth.transport.requests as _gtr
-            c_relaxed = _Creds(
-                token=token["access_token"],
-                refresh_token=token.get("refresh_token"),
-                token_uri="https://oauth2.googleapis.com/token",
-                client_id=os.environ["GOOGLE_CLIENT_ID"],
-                client_secret=os.environ["GOOGLE_CLIENT_SECRET"],
-                scopes=token.get("scope", "").split() or SCOPES,
-            )
             raw_scope = token.get("scope", "")
             return {
-                "access_token": c_relaxed.token,
-                "refresh_token": c_relaxed.refresh_token,
-                "token_uri": c_relaxed.token_uri,
-                "client_id": c_relaxed.client_id,
-                "client_secret": c_relaxed.client_secret,
+                "access_token": token["access_token"],
+                "refresh_token": token.get("refresh_token"),
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "client_id": cid,
+                "client_secret": cs,
                 "scopes": [s for s in raw_scope.split() if s] or SCOPES,
                 "expiry": None,
             }
         raise
     c = flow.credentials
-    # credentials.scopes may be None when library doesn't pick up token response scope;
-    # fall back to the raw token's scope string from the OAuth2Session.
     granted_scopes = list(c.scopes or [])
     if not granted_scopes:
         raw_scope = getattr(flow.oauth2session, "token", {}).get("scope", "")
@@ -142,6 +143,17 @@ def exchange_code(code: str, redirect_uri: Optional[str] = None) -> dict:
         "client_secret": c.client_secret,
         "scopes": granted_scopes,
         "expiry": c.expiry.replace(tzinfo=timezone.utc).isoformat() if c.expiry else None,
+    }
+
+
+async def get_oauth_credentials(db) -> dict:
+    """Return {client_id, client_secret} from DB, falling back to env vars."""
+    doc = await db.drive_oauth_config.find_one({"_id": "global"})
+    if doc and doc.get("client_id") and doc.get("client_secret"):
+        return {"client_id": doc["client_id"], "client_secret": doc["client_secret"]}
+    return {
+        "client_id": os.environ.get("GOOGLE_CLIENT_ID", ""),
+        "client_secret": os.environ.get("GOOGLE_CLIENT_SECRET", ""),
     }
 
 

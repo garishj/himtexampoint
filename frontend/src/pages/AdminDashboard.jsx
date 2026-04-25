@@ -128,15 +128,13 @@ function DrivePill() {
   };
   useEffect(() => {
     fetchStatus();
-    // Auto-refresh on page-load query flag (after OAuth callback redirect).
     const u = new URL(window.location.href);
     if (u.searchParams.get("drive") === "connected") {
       toast.success("Google Drive connected. Uploads will now land there.");
       u.searchParams.delete("drive");
       window.history.replaceState({}, "", u.toString());
     } else if (u.searchParams.get("drive") === "error") {
-      const msg = u.searchParams.get("msg") || "unknown";
-      // Long toast — users often need to read the remediation steps.
+      const msg = decodeURIComponent(u.searchParams.get("msg") || "unknown");
       toast.error("Drive connection failed: " + msg, { duration: 30_000 });
       u.searchParams.delete("drive");
       u.searchParams.delete("msg");
@@ -145,6 +143,42 @@ function DrivePill() {
     const id = setInterval(fetchStatus, 60_000);
     return () => clearInterval(id);
   }, []);
+
+  // ----- OAuth credential state -------------------------------------------
+  const [saOpen, setSaOpen] = useState(false);
+  const [oauthClientId, setOauthClientId] = useState("");
+  const [oauthClientSecret, setOauthClientSecret] = useState("");
+  const [credSaved, setCredSaved] = useState(false);
+  const [credLoading, setCredLoading] = useState(false);
+
+  const openModal = async () => {
+    setSaOpen(true);
+    // Pre-fill saved Client ID (never expose secret)
+    try {
+      const { data } = await adminApi().get("/admin/drive/oauth-credentials");
+      if (data.client_id) setOauthClientId(data.client_id);
+      if (data.configured) setCredSaved(true);
+    } catch (_e) {}
+  };
+
+  const saveCredentials = async () => {
+    if (!oauthClientId.trim() || !oauthClientSecret.trim()) {
+      return toast.error("Both Client ID and Client Secret are required");
+    }
+    setCredLoading(true);
+    try {
+      await adminApi().post("/admin/drive/oauth-credentials", {
+        client_id: oauthClientId.trim(),
+        client_secret: oauthClientSecret.trim(),
+      });
+      setCredSaved(true);
+      toast.success("Credentials saved. You can now click Login with Google.");
+    } catch (e) {
+      toast.error("Failed to save credentials: " + (e?.response?.data?.detail || e.message));
+    } finally {
+      setCredLoading(false);
+    }
+  };
 
   const connect = async () => {
     setLoading(true);
@@ -155,17 +189,18 @@ function DrivePill() {
           "About to redirect you to Google sign-in.\n\n" +
           "The redirect URI we are sending to Google is:\n\n" +
           data.redirect_uri + "\n\n" +
-          "This EXACT string must be in your Google Cloud Console → Credentials → OAuth 2.0 Client → Authorized redirect URIs.\n\n" +
-          "Click OK to continue to Google, or Cancel to first add the URI above to Google Cloud Console."
+          "This EXACT string must be in your Google Cloud Console → Credentials → " +
+          "OAuth 2.0 Client → Authorized redirect URIs.\n\nClick OK to continue."
         );
         if (!proceed) { setLoading(false); return; }
       }
       window.location.href = data.authorization_url;
-    } catch (_e) {
-      toast.error("Could not start Drive OAuth — check backend logs");
+    } catch (e) {
+      toast.error("Could not start Drive OAuth: " + (e?.response?.data?.detail || e.message));
       setLoading(false);
     }
   };
+
   const disconnect = async () => {
     if (!window.confirm("Disconnect Google Drive? New uploads will go back to Emergent storage / local disk.")) return;
     try {
@@ -177,8 +212,7 @@ function DrivePill() {
     }
   };
 
-  // ----- Service Account upload (simpler than OAuth; recommended) ---------
-  const [saOpen, setSaOpen] = useState(false);
+  // ----- Service Account upload -------------------------------------------
   const [saFile, setSaFile] = useState(null);
   const [saFolderId, setSaFolderId] = useState("");
   const [saLoading, setSaLoading] = useState(false);
@@ -205,15 +239,16 @@ function DrivePill() {
       setSaLoading(false);
     }
   };
+
   if (!d) return null;
   if (!d.connected) {
     return (
       <>
         <button
-          onClick={() => setSaOpen(true)}
+          onClick={openModal}
           data-testid="connect-drive-btn"
           className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border bg-blue-50 border-blue-300 text-blue-800 hover:bg-blue-100"
-          title="Connect a Google Workspace Drive as the durable storage backend for exam recordings."
+          title="Connect Google Drive as storage backend for exam recordings."
         >
           <HardDrive size={12} />
           <span className="uppercase tracking-wider">Connect Drive</span>
@@ -227,42 +262,75 @@ function DrivePill() {
           >
             <div className="bg-white rounded-sm max-w-xl w-full p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
               <h3 className="font-display font-black text-xl text-[#0A2540] mb-1">Connect Google Drive</h3>
-              <div className="text-xs font-mono text-slate-500 mb-4">Choose the connection method that matches your Google account type.</div>
+              <div className="text-xs font-mono text-slate-500 mb-4">Store exam recordings in your personal Google Drive.</div>
 
-              {/* Account-type advisory. Personal Gmail CANNOT use service
-                  accounts (Google denies quota); Workspace with Shared
-                  Drives works with either. */}
-              <div className="rounded-sm border border-amber-300 bg-amber-50 p-3 text-[13px] text-amber-900 mb-5">
-                <b>Which to pick?</b>
-                <ul className="list-disc pl-5 mt-1 space-y-1">
-                  <li><b>Personal Gmail</b> (e.g. *@gmail.com) → use <b>Login with Google (OAuth)</b> below. Service accounts get rejected by Google with "no storage quota".</li>
-                  <li><b>Workspace with Shared Drives</b> → either method works. Service account is simpler.</li>
-                </ul>
-              </div>
+              {/* Option 1: OAuth */}
+              <div className="mb-5 border border-slate-200 rounded-sm p-4">
+                <div className="font-bold text-[#0A2540] text-sm mb-1">Login with Google (OAuth)</div>
+                <div className="text-[12px] text-slate-600 mb-3">
+                  Works on any Google account including personal Gmail.
+                  Enter your Google Cloud OAuth credentials below once, then click Login.
+                </div>
 
-              {/* Option 1: OAuth — works on both personal Gmail + Workspace */}
-              <div className="mb-5 border border-slate-200 rounded-sm p-3">
-                <div className="font-bold text-[#0A2540] text-sm mb-1">Option 1 · Login with Google (OAuth)</div>
-                <div className="text-[12px] text-slate-600 mb-3">Works on any Google account including personal Gmail. Requires a Google Cloud OAuth client ID already set up for this app's redirect URI.</div>
+                <div className="space-y-3 mb-3">
+                  <div>
+                    <label className="text-xs font-mono uppercase tracking-wider text-slate-500 block mb-1">
+                      Client ID
+                    </label>
+                    <input
+                      type="text"
+                      value={oauthClientId}
+                      onChange={(e) => { setOauthClientId(e.target.value); setCredSaved(false); }}
+                      placeholder="173629076213-xxxx.apps.googleusercontent.com"
+                      className="w-full text-xs border border-slate-300 rounded-sm p-2 font-mono"
+                      data-testid="oauth-client-id-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-mono uppercase tracking-wider text-slate-500 block mb-1">
+                      Client Secret
+                    </label>
+                    <input
+                      type="password"
+                      value={oauthClientSecret}
+                      onChange={(e) => { setOauthClientSecret(e.target.value); setCredSaved(false); }}
+                      placeholder="GOCSPX-…"
+                      className="w-full text-xs border border-slate-300 rounded-sm p-2 font-mono"
+                      data-testid="oauth-client-secret-input"
+                    />
+                  </div>
+                  <Button
+                    onClick={saveCredentials}
+                    disabled={credLoading || (!oauthClientId.trim() || !oauthClientSecret.trim())}
+                    variant="outline"
+                    className="w-full rounded-sm text-xs"
+                    data-testid="save-credentials-btn"
+                  >
+                    {credLoading ? "Saving…" : credSaved ? "✓ Credentials Saved" : "Save Credentials"}
+                  </Button>
+                </div>
+
                 <Button
                   onClick={connect}
-                  disabled={loading}
+                  disabled={loading || !credSaved}
                   className="bg-[#2563EB] text-white rounded-sm w-full"
                   data-testid="oauth-connect-btn"
                 >
-                  {loading ? "Opening Google…" : "Login with Google"}
+                  {loading ? "Opening Google…" : "Login with Google →"}
                 </Button>
+                {!credSaved && (
+                  <p className="text-[11px] text-amber-700 mt-1">Save credentials first to enable this button.</p>
+                )}
               </div>
 
               <div className="text-xs text-slate-400 text-center mb-3 font-mono">— OR —</div>
 
-              {/* Option 2: Service Account — Workspace Shared Drives only */}
+              {/* Option 2: Service Account */}
               <div className="border border-slate-200 rounded-sm p-3">
-                <div className="font-bold text-[#0A2540] text-sm mb-1">Option 2 · Service Account (Workspace with Shared Drives only)</div>
+                <div className="font-bold text-[#0A2540] text-sm mb-1">Service Account (Workspace with Shared Drives only)</div>
                 <div className="text-[12px] text-slate-600 mb-3">
-                  Upload a service-account JSON key + a shared Drive folder ID.
-                  <b> Does NOT work on personal Gmail</b> — Google will return
-                  "Service Accounts do not have storage quota".
+                  Upload a service-account JSON key + shared Drive folder ID.
+                  <b> Does NOT work on personal Gmail.</b>
                 </div>
                 <div className="space-y-3 text-sm">
                   <div>

@@ -903,19 +903,48 @@ def _public_base_url(request) -> str:
 
 
 # ---------- Google Drive OAuth + status -------------------------------------
-# Why: Emergent Object Storage has been flaky; Google Drive gives admins a
-# durable, admin-owned storage backend. A single Workspace account connects
-# once from the Admin Dashboard and every exam recording lands there.
+@router.get("/admin/drive/oauth-credentials")
+async def get_drive_oauth_credentials(admin=Depends(require_admin)):
+    """Return whether OAuth credentials are configured (never exposes the secret)."""
+    from drive_storage import get_oauth_credentials
+    cfg = await get_oauth_credentials(db)
+    return {
+        "configured": bool(cfg.get("client_id") and cfg.get("client_secret")),
+        "client_id": cfg.get("client_id") or "",
+    }
+
+
+@router.post("/admin/drive/oauth-credentials")
+async def save_drive_oauth_credentials(body: dict, admin=Depends(require_admin)):
+    """Persist Google OAuth Client ID + Secret in MongoDB so every deployment
+    (preview AND production) shares the same credentials without env-var changes."""
+    cid = (body.get("client_id") or "").strip()
+    cs  = (body.get("client_secret") or "").strip()
+    if not cid or not cs:
+        raise HTTPException(400, "client_id and client_secret are required")
+    await db.drive_oauth_config.update_one(
+        {"_id": "global"},
+        {"$set": {"_id": "global", "client_id": cid, "client_secret": cs, "updated_at": now_iso()}},
+        upsert=True,
+    )
+    return {"ok": True, "client_id": cid}
+
+
 @router.get("/admin/drive/connect")
 async def drive_connect(request: Request, admin=Depends(require_admin)):
-    """Return the Google consent URL so the frontend can redirect the admin
-    to the Google OAuth flow. The redirect URI is derived from the request
-    host, so the same code works on preview AND production without any
-    environment-variable changes."""
-    from drive_storage import build_authorization_url
+    """Return the Google consent URL.  Credentials loaded from MongoDB first
+    so this works on production without env-var changes."""
+    from drive_storage import build_authorization_url, get_oauth_credentials
+    from urllib.parse import quote as _q
     try:
+        cfg = await get_oauth_credentials(db)
         redirect = f"{_public_base_url(request)}/api/admin/drive/callback"
-        url = build_authorization_url(state=admin["email"], redirect_uri=redirect)
+        url = build_authorization_url(
+            state=admin["email"],
+            redirect_uri=redirect,
+            client_id=cfg["client_id"],
+            client_secret=cfg["client_secret"],
+        )
         return {"authorization_url": url, "redirect_uri": redirect}
     except Exception as e:
         raise HTTPException(500, f"Drive OAuth setup failed: {e}")
@@ -923,20 +952,27 @@ async def drive_connect(request: Request, admin=Depends(require_admin)):
 
 @router.get("/admin/drive/callback")
 async def drive_callback(request: Request, code: str, state: str):
-    """Exchange the auth code for tokens, persist globally, then bounce
-    the browser back to the Admin Dashboard with a success flag."""
-    from drive_storage import exchange_code, GLOBAL_OWNER
+    """Exchange the auth code for tokens, persist globally, bounce back to dashboard."""
+    from drive_storage import exchange_code, GLOBAL_OWNER, get_oauth_credentials
+    from urllib.parse import quote as _q
     import logging as _logging
     _log = _logging.getLogger(__name__)
     base = _public_base_url(request)
-    frontend_url = base  # frontend lives at the same origin as the API
+    frontend_url = base
     redirect = f"{base}/api/admin/drive/callback"
     try:
-        creds = exchange_code(code, redirect_uri=redirect)
+        cfg = await get_oauth_credentials(db)
+        creds = exchange_code(
+            code,
+            redirect_uri=redirect,
+            client_id=cfg["client_id"],
+            client_secret=cfg["client_secret"],
+        )
     except Exception as e:
         _log.exception("drive callback: token exchange failed")
+        safe_msg = _q(str(e)[:300])          # URL-encode so Location header is valid
         return RedirectResponse(
-            url=f"{frontend_url}/admin?drive=error&msg={str(e)[:200]}",
+            url=f"{frontend_url}/admin?drive=error&msg={safe_msg}",
             status_code=302,
         )
     granted = list(creds.get("scopes") or [])
@@ -948,14 +984,14 @@ async def drive_callback(request: Request, code: str, state: str):
         "https://www.googleapis.com/auth/drive.appdata",
     }
     if not (granted_set & drive_scopes):
+        from urllib.parse import quote as _q2
         msg = (
-            "Google did not grant any Drive scope. Open Google Cloud Console "
-            "→ Google Auth Platform → Data Access → Add or Remove Scopes → "
-            "search 'drive.file' → check '.../auth/drive.file' → Save, then retry. "
-            f"Granted scopes were: {', '.join(granted) or 'none'}"
+            "Google did not grant any Drive scope. "
+            "In Google Auth Platform → Data Access, add scope drive.file, then retry. "
+            f"Granted: {', '.join(granted) or 'none'}"
         )
         return RedirectResponse(
-            url=f"{frontend_url}/admin?drive=error&msg={msg[:400]}",
+            url=f"{frontend_url}/admin?drive=error&msg={_q2(msg[:400])}",
             status_code=302,
         )
     await db.drive_credentials.update_one(
@@ -968,20 +1004,11 @@ async def drive_callback(request: Request, code: str, state: str):
                 "updated_at": now_iso(),
                 **creds,
             },
-            # Clear service-account specific fields if the admin is
-            # switching FROM service-account TO OAuth. Otherwise the stale
-            # SA fields would confuse `_service_from_doc`.
-            "$unset": {
-                "service_account_json": "",
-                "client_email": "",
-            },
+            "$unset": {"service_account_json": "", "client_email": ""},
         },
         upsert=True,
     )
-    return RedirectResponse(
-        url=f"{frontend_url}/admin?drive=connected",
-        status_code=302,
-    )
+    return RedirectResponse(url=f"{frontend_url}/admin?drive=connected", status_code=302)
 
 
 @router.get("/admin/drive/status")
