@@ -139,6 +139,14 @@ export default function EnvironmentCheck() {
       // as soon as setStream triggers a re-render; no direct assignment needed.
       setCamOk(true);
       toast.success("Camera & microphone enabled. Session recording has started.");
+      // Prompt student to complete the mic check
+      setTimeout(() => {
+        toast("Please complete the Microphone Check below to verify your audio before the test.", {
+          duration: 9000,
+          icon: null,
+          style: { background: "#0A2540", color: "#fff", fontFamily: "monospace", fontSize: "13px" },
+        });
+      }, 1800);
     } catch (e) {
       const msg = (e && e.name === "NotAllowedError")
         ? "Camera/microphone permission denied. Enable both in your browser site settings and try again."

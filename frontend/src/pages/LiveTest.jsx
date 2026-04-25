@@ -1068,6 +1068,9 @@ export default function LiveTest() {
               >
                 <SkipForward size={14} className="mr-1" /> Skip question
               </Button>
+              <p className="text-[11px] text-slate-400 font-mono mt-1 text-center max-w-xs mx-auto">
+                Note: If you skip this question, you will not be awarded any marks for it.
+              </p>
             </>
           )}
           {phase === "saving" && (

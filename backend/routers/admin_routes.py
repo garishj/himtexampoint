@@ -679,11 +679,16 @@ async def ranksheet(test_id: str, batch: Optional[str] = None, admin=Depends(req
         high_count = sum(1 for f in flags if (f or {}).get("severity") == "high")
         max_possible = a.get("max_possible_score") or 1
         final = a.get("final_score")
+        ai_score = a.get("ai_total_score")
+        human_score = a.get("human_total_score")
+        # Use final_score when both AI+Human exist; fall back to ai_total_score
+        # so candidates can be ranked as soon as AI grading completes.
+        effective = final if final is not None else ai_score
         integrity_penalty = min(20.0, sev_score * 1.5)
         integrity_final = None
-        if final is not None:
-            penalty_pts = (final * integrity_penalty) / 100.0
-            integrity_final = round(max(0.0, final - penalty_pts), 2)
+        if effective is not None:
+            penalty_pts = (effective * integrity_penalty) / 100.0
+            integrity_final = round(max(0.0, effective - penalty_pts), 2)
         dq = bool(a.get("disqualified"))
         rows.append({
             "attempt_id": a["id"],
@@ -691,9 +696,10 @@ async def ranksheet(test_id: str, batch: Optional[str] = None, admin=Depends(req
             "email": a["student_email"],
             "batch": a.get("batch"),
             "status": a["status"],
-            "ai_score": a.get("ai_total_score"),
-            "human_score": a.get("human_total_score"),
+            "ai_score": ai_score,
+            "human_score": human_score,
             "final_score": final,
+            "effective_score": effective,   # AI only OR combined final
             "max_possible": max_possible,
             "proctoring_flags_count": len(flags),
             "proctoring_severity_score": sev_score,
@@ -712,7 +718,6 @@ async def ranksheet(test_id: str, batch: Optional[str] = None, admin=Depends(req
         dq_rank = 1 if r["disqualified"] else 0  # 0 first, 1 last
         scored = 0 if r["integrity_adjusted_score"] is None else 1
         score = r["integrity_adjusted_score"] if r["integrity_adjusted_score"] is not None else -1
-        # tuple sorted ascending -> invert score via negation for desc
         return (dq_rank, -scored, -score, (r["student_name"] or "").lower())
     rows.sort(key=sort_key)
     rank_counter = 0
@@ -722,7 +727,9 @@ async def ranksheet(test_id: str, batch: Optional[str] = None, admin=Depends(req
         else:
             rank_counter += 1
             r["rank"] = rank_counter
-    return {"test_id": test_id, "batch": batch, "rows": rows}
+    # Tell the frontend whether human grading is complete for any row
+    has_human = any(r["human_score"] is not None for r in rows)
+    return {"test_id": test_id, "batch": batch, "rows": rows, "has_human_scores": has_human}
 
 
 def _ranksheet_rows_sync(rows):

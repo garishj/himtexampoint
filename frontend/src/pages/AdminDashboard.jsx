@@ -2094,12 +2094,25 @@ function RanksheetPanel({ testId, ranksheet: fallback, activeTest, onReload }) {
         <div className="flex items-center justify-between p-5 border-b border-slate-200">
           <div>
             <Overline>DNS Eligibility Rank Sheet {batch !== "all" && <span className="text-[#2563EB]">· {batch}</span>}</Overline>
-            <div className="font-display font-black text-[#0A2540] text-2xl tracking-tight mt-1">
-              Formula: Final = AI × 0.4 + Human × 0.6
-            </div>
-            <div className="text-xs font-mono text-slate-500 mt-1">
-              Rank is sorted by final score · Disqualified candidates are forced to the bottom.
-            </div>
+            {data.has_human_scores ? (
+              <>
+                <div className="font-display font-black text-[#0A2540] text-2xl tracking-tight mt-1">
+                  Formula: Final = AI × 0.4 + Human × 0.6
+                </div>
+                <div className="text-xs font-mono text-slate-500 mt-1">
+                  Rank sorted by combined final score · Disqualified candidates forced to bottom.
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="font-display font-black text-[#0A2540] text-2xl tracking-tight mt-1">
+                  Ranking by AI Score <span className="text-base font-mono text-amber-600">(Human grading pending)</span>
+                </div>
+                <div className="text-xs font-mono text-slate-500 mt-1">
+                  Ranks will update to Final = AI × 0.4 + Human × 0.6 once human grading is complete.
+                </div>
+              </>
+            )}
           </div>
           {loading && <span className="text-xs font-mono text-slate-400">Loading…</span>}
         </div>
@@ -2110,7 +2123,9 @@ function RanksheetPanel({ testId, ranksheet: fallback, activeTest, onReload }) {
               <TableHead>Candidate</TableHead>
               <TableHead className="font-mono">AI</TableHead>
               <TableHead className="font-mono">Human</TableHead>
-              <TableHead className="font-mono">Final</TableHead>
+              <TableHead className="font-mono">
+                {data.has_human_scores ? "Final" : "Score (AI)"}
+              </TableHead>
               <TableHead className="font-mono">Max</TableHead>
               <TableHead>Status</TableHead>
               <TableHead className="text-right">Action</TableHead>
@@ -2142,7 +2157,7 @@ function RanksheetPanel({ testId, ranksheet: fallback, activeTest, onReload }) {
                 <TableCell className="font-mono">{r.ai_score ?? "—"}</TableCell>
                 <TableCell className="font-mono">{r.human_score ?? "—"}</TableCell>
                 <TableCell className={`font-mono font-black ${r.disqualified ? "text-red-700" : "text-[#2563EB]"}`}>
-                  {r.disqualified ? "—" : (r.final_score ?? "—")}
+                  {r.disqualified ? "—" : (r.final_score ?? r.effective_score ?? "—")}
                 </TableCell>
                 <TableCell className="font-mono text-slate-500">{r.max_possible}</TableCell>
                 <TableCell>
