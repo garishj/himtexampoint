@@ -950,8 +950,8 @@ async def drive_callback(request: Request, code: str, state: str):
     if not (granted_set & drive_scopes):
         msg = (
             "Google did not grant any Drive scope. Open Google Cloud Console "
-            "→ APIs & Services → OAuth consent screen → Edit App → Scopes → "
-            "Add or Remove Scopes → check '.../auth/drive' → Save, then retry. "
+            "→ Google Auth Platform → Data Access → Add or Remove Scopes → "
+            "search 'drive.file' → check '.../auth/drive.file' → Save, then retry. "
             f"Granted scopes were: {', '.join(granted) or 'none'}"
         )
         return RedirectResponse(
